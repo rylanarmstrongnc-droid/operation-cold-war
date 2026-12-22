@@ -1,13 +1,13 @@
 // Operation Cold War — World Layer (PixiJS 8)
 // Satellite + bathymetry base, translucent political / tactical shading, textured sea zones,
-// localized urban districts, cities, country labels. Visual world layer only.
+// localized urban districts, cities, ocean/sea labels, two-step country -> province/city selection.
 import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Assets, TilingSprite, Matrix }
   from './vendor/pixi.min.mjs';
 
 const state = {
   view: 'political', // 'political' | 'tactical'
   layers: { satellite: true, provinces: true, cities: true, labels: true },
-  selected: null,
+  selected: null, // { level: 'country'|'province'|'city'|'sea', ... }
 };
 
 // ---------------- procedural tileable textures ----------------
@@ -198,11 +198,13 @@ async function main() {
   });
   document.getElementById('map').appendChild(app.canvas);
 
-  const [provData, countryData, cityData, oceanData, urbanData, satTex] = await Promise.all([
+  const [provData, countryData, cityData, oceanData, urbanData, satTex, ...extraData] = await Promise.all([
     ...['./data/provinces.json', './data/countries.json', './data/cities.json', './data/ocean.json', './data/urban.json']
       .map((u) => fetch(u).then((r) => { if (!r.ok) throw new Error('Failed to load ' + u); return r.json(); })),
     Assets.load('./data/world_satellite.webp'),
+    fetch('./data/sea_labels.json').then((r) => { if (!r.ok) throw new Error('Failed to load sea labels'); return r.json(); }),
   ]);
+  const [seaData] = extraData;
 
   const meta = provData.meta;
   const TERRAINS = meta.terrains;
@@ -262,12 +264,13 @@ async function main() {
   const urbanLayer = new Container();
   const gHighlight = new Graphics();
   const cityLayer = new Container();
-  const labelLayer = new Container();
-  const cityLabelLayer = new Container();
+  const seaLabelLayer = new Container();
+  const gSelCountry = new Graphics();
+  const selLabelLayer = new Container();
 
   world.addChild(gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
     landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, urbanLayer, gHighlight,
-    cityLayer, labelLayer, cityLabelLayer);
+    cityLayer, gSelCountry, seaLabelLayer, selLabelLayer);
 
   function tracePolys(g, polys) {
     for (const poly of polys) {
@@ -431,42 +434,50 @@ async function main() {
     cityMarkers.push({ g, c });
   }
 
-  // ---------- labels ----------
-  const labelStyle = new TextStyle({
+  // ---------- ocean / sea labels (the only always-on map text) ----------
+  const seaStyles = [0, 1, 2, 3].map((tier) => new TextStyle({
     fontFamily: 'Georgia, "Times New Roman", serif',
-    fontSize: 28,
-    fontWeight: '600',
-    fill: '#f7f0dc',
-    letterSpacing: 2,
-    stroke: { color: '#050b12', width: 5, join: 'round' },
-    dropShadow: { color: '#000000', alpha: 0.6, blur: 2, distance: 1 },
-  });
-  const countryLabels = [];
-  const byImportance = [...countries].sort((a, b) => (a.lr - b.lr) || (b.a - a.a));
-  for (const c of byImportance) {
-    const t = new Text({ text: c.n.toUpperCase(), style: labelStyle });
+    fontStyle: 'italic',
+    fontSize: 30,
+    fontWeight: tier === 0 ? '600' : '400',
+    fill: tier === 0 ? '#d4ecff' : '#c2e2f6',
+    letterSpacing: tier === 0 ? 7 : tier === 1 ? 3 : 1.5,
+    stroke: { color: '#031a30', width: 4, join: 'round', alpha: 0.75 },
+  }));
+  const SEA_PX = [19, 14, 12.5, 11]; // on-screen font size per tier
+  const seaLabels = [];
+  for (const L of seaData.labels) {
+    const t = new Text({ text: L.t === 0 ? L.n.toUpperCase() : L.n, style: seaStyles[L.t] });
     t.anchor.set(0.5);
-    t.position.set(c.x, c.y);
-    t.alpha = 0.92;
-    labelLayer.addChild(t);
-    countryLabels.push({ t, c });
+    t.position.set(L.x, L.y);
+    t.alpha = L.t === 0 ? 0.9 : 0.82;
+    seaLabelLayer.addChild(t);
+    seaLabels.push({ t, L });
   }
 
-  const cityLabelStyle = new TextStyle({
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-    fontSize: 22,
-    fontWeight: '600',
-    fill: '#ffffff',
-    stroke: { color: '#050b12', width: 4, join: 'round' },
+  // ---------- temporary selection labels (country / province / city / sea) ----------
+  const selCountryStyle = new TextStyle({
+    fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 32, fontWeight: '700',
+    fill: '#fff6dc', letterSpacing: 2.5,
+    stroke: { color: '#050b12', width: 6, join: 'round' },
+    dropShadow: { color: '#000000', alpha: 0.7, blur: 3, distance: 1 },
   });
-  const cityLabels = [];
-  for (const c of cities) {
-    const t = new Text({ text: c.n, style: cityLabelStyle });
-    t.anchor.set(0, 0.5);
-    t.position.set(c.x, c.y);
-    cityLabelLayer.addChild(t);
-    cityLabels.push({ t, c });
-  }
+  const selDetailStyle = new TextStyle({
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', fontSize: 26, fontWeight: '700',
+    fill: '#ffffff', stroke: { color: '#050b12', width: 5, join: 'round' },
+    dropShadow: { color: '#000000', alpha: 0.6, blur: 2, distance: 1 },
+  });
+  const selSeaStyle = new TextStyle({
+    fontFamily: 'Georgia, "Times New Roman", serif', fontStyle: 'italic', fontSize: 28, fontWeight: '600',
+    fill: '#e6f6ff', letterSpacing: 2, stroke: { color: '#031a30', width: 5, join: 'round' },
+  });
+  const selCountryLabel = new Text({ text: '', style: selCountryStyle });
+  const selDetailLabel = new Text({ text: '', style: selDetailStyle });
+  selCountryLabel.anchor.set(0.5);
+  selDetailLabel.anchor.set(0.5);
+  selCountryLabel.visible = false;
+  selDetailLabel.visible = false;
+  selLabelLayer.addChild(selCountryLabel, selDetailLabel);
 
   // ---------- camera ----------
   const cam = { x: 0, y: 0, scale: 1 };
@@ -516,53 +527,86 @@ async function main() {
     cityLayer.visible = state.layers.cities;
     urbanLayer.visible = state.layers.cities;
 
-    labelLayer.visible = state.layers.labels;
-    if (state.layers.labels) {
-      const placed = [];
-      for (const L of countryLabels) {
-        const c = L.c;
-        const targetPx = Math.max(9, Math.min(17, 8 + Math.sqrt(c.a) / 28));
-        L.t.scale.set(targetPx / (28 * s));
-        const pxW = L.t.width * s;
-        const fits = pxW < c.w * s * 1.15 || z > 2.2;
-        const rankOk = z >= 1.0 ? (c.lr <= 2 + z * 2.2) : c.lr <= 2;
-        const bigEnough = c.a * s * s > 900 || z > 3;
-        let vis = fits && rankOk && bigEnough;
-        if (vis) {
-          const sx = (c.x - cam.x) * s, sy = (c.y - cam.y) * s;
-          const hw = pxW / 2 + 4, hh = targetPx / 2 + 3;
-          if (sx < -hw || sx > app.screen.width + hw || sy < -hh || sy > app.screen.height + hh) vis = false;
-          else {
-            for (const r of placed) {
-              if (Math.abs(sx - r.x) < hw + r.hw && Math.abs(sy - r.y) < hh + r.hh) { vis = false; break; }
-            }
-            if (vis) placed.push({ x: sx, y: sy, hw, hh });
-          }
-        }
-        L.t.visible = vis;
-      }
-    }
+    drawSelection();
+    updateSelectionLabels();
+    updateSeaLabels(z);
+  }
 
-    cityLabelLayer.visible = state.layers.cities && z > 2.0;
-    if (cityLabelLayer.visible) {
-      const placed = [];
-      const list = [...cityLabels].sort((a, b) => (b.c.cap - a.c.cap) || (b.c.pop - a.c.pop));
-      for (const L of list) {
-        const c = L.c;
-        L.t.scale.set(11 / (22 * s));
-        let vis = z > 4.5 || c.cap || c.pop > 5000000 || (z > 3 && c.pop > 1500000);
-        const sx = (c.x - cam.x) * s, sy = (c.y - cam.y) * s;
-        if (sx < -20 || sx > app.screen.width + 20 || sy < -20 || sy > app.screen.height + 20) vis = false;
-        if (vis) {
-          L.t.position.set(c.x + 6 / s, c.y);
-          const wpx = L.t.width * s, hpx = 12;
+  function updateSeaLabels(z) {
+    seaLabelLayer.visible = state.layers.labels;
+    if (!state.layers.labels) return;
+    const s = cam.scale;
+    const placed = [];
+    // temporary selection labels occupy space too, so sea names never collide with them
+    for (const t of [selCountryLabel, selDetailLabel]) {
+      if (!t.visible) continue;
+      const sx = (t.x - cam.x) * s, sy = (t.y - cam.y) * s;
+      placed.push({ x: sx, y: sy, hw: t.width * s / 2 + 4, hh: t.height * s / 2 + 3 });
+    }
+    for (const S of seaLabels) {
+      const tier = S.L.t;
+      const minZ = [0, 1.1, 1.9, 3.2][tier];
+      let vis = z >= minZ;
+      const narrow = app.screen.width < 720 ? (tier === 0 ? 0.55 : 0.8) : 1;
+      const px = SEA_PX[tier] * narrow * Math.min(1.25, Math.max(1, 1 + (z - 1) * 0.04));
+      S.t.scale.set(px / (30 * s));
+      if (vis) {
+        const sx = (S.L.x - cam.x) * s, sy = (S.L.y - cam.y) * s;
+        const hw = S.t.width * s / 2 + 6, hh = px / 2 + 4;
+        // hide labels that would be cut off by the screen edge or sit under the top bar
+        if (sx - hw < 2 || sx + hw > app.screen.width - 2 || sy - hh < 92 || sy + hh > app.screen.height - 2) vis = false;
+        else {
           for (const r of placed) {
-            if (sx < r.x + r.w && sx + wpx > r.x && Math.abs(sy - r.y) < hpx) { vis = false; break; }
+            if (Math.abs(sx - r.x) < hw + r.hw && Math.abs(sy - r.y) < hh + r.hh) { vis = false; break; }
           }
-          if (vis) placed.push({ x: sx, y: sy, w: wpx });
+          if (vis) placed.push({ x: sx, y: sy, hw, hh });
         }
-        L.t.visible = vis;
       }
+      S.t.visible = vis;
+    }
+  }
+
+  function updateSelectionLabels() {
+    const s = cam.scale;
+    const sel = state.selected;
+    selCountryLabel.visible = false;
+    selDetailLabel.visible = false;
+    if (!sel) return;
+    if (sel.level === 'sea') {
+      selDetailLabel.style = selSeaStyle;
+      selDetailLabel.text = sel.name;
+      selDetailLabel.scale.set(15 / (28 * s));
+      selDetailLabel.position.set(sel.obj.x, sel.obj.y);
+      selDetailLabel.visible = true;
+      return;
+    }
+    const c = sel.country;
+    const anchor = countryAnchor(c);
+    selCountryLabel.text = c.n.toUpperCase();
+    let cpx = Math.max(15, Math.min(22, 13 + Math.sqrt(c.a) / 24));
+    selCountryLabel.scale.set(cpx / (32 * s));
+    // shrink long names so they stay inside the screen (and mostly inside the country)
+    const maxW = app.screen.width * 0.86;
+    if (selCountryLabel.width * s > maxW) {
+      cpx *= maxW / (selCountryLabel.width * s);
+      selCountryLabel.scale.set(cpx / (32 * s));
+    }
+    selCountryLabel.position.set(anchor.x, anchor.y);
+    selCountryLabel.visible = true;
+    if (sel.level === 'province' || sel.level === 'city') {
+      selDetailLabel.style = selDetailStyle;
+      const name = sel.level === 'city' ? sel.urban.n : sel.obj.n;
+      selDetailLabel.text = sel.level === 'city' ? '◆ ' + name : name;
+      selDetailLabel.scale.set(14 / (26 * s));
+      const lx = sel.level === 'city' ? sel.urban.x : sel.obj.x;
+      const ly = sel.level === 'city' ? sel.urban.y : sel.obj.y;
+      selDetailLabel.position.set(lx, ly + 14 / s);
+      // keep the detail label from covering the country name
+      const dx = Math.abs(lx - anchor.x) * s, dy = Math.abs((ly + 14 / s) - anchor.y) * s;
+      const hw = (selDetailLabel.width + selCountryLabel.width) * s / 2;
+      const hh = (14 + cpx) / 2 + 2;
+      if (dx < hw && dy < hh) selDetailLabel.position.set(lx, anchor.y + (hh + 4) / s);
+      selDetailLabel.visible = true;
     }
   }
 
@@ -642,56 +686,267 @@ async function main() {
   const inspector = document.getElementById('inspector');
   const tacBtn = document.getElementById('tacStatus');
   const urbanNote = document.getElementById('inspUrban');
+  const backBtn = document.getElementById('inspBack');
+  const promptEl = document.getElementById('inspPrompt');
+  const terrainRow = document.querySelector('#inspector .terrain-row');
+  const statsEl = document.querySelector('#inspector .stats');
+  const nearEl = document.querySelector('#inspector .near');
+  const nearLabel = nearEl.querySelector('.stat-label');
+  const $ = (id) => document.getElementById(id);
 
+  // ---------- country geometry helpers ----------
+  const provsByCountry = {};
+  for (const p of provinces) (provsByCountry[p.c] ||= []).push(p);
+  const citiesByCountry = {};
+  for (const c of cities) {
+    const p = provById[c.p];
+    if (p) (citiesByCountry[p.c] ||= []).push(c);
+  }
+  function ringArea(ring) {
+    let a = 0;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+    return Math.abs(a / 2);
+  }
+  // pole of inaccessibility (grid search) of a polygon: a good "visual centre" on the main landmass
+  function poleOf(poly) {
+    const ring = poly[0];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of ring) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const inside = (x, y) => {
+      if (!pointInRing(x, y, ring)) return false;
+      for (let h = 1; h < poly.length; h++) if (pointInRing(x, y, poly[h])) return false;
+      return true;
+    };
+    const distEdge = (x, y) => {
+      let best = Infinity;
+      for (const r of poly) {
+        for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+          const ax = r[j][0], ay = r[j][1], bx = r[i][0], by = r[i][1];
+          const dx = bx - ax, dy = by - ay;
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+          best = Math.min(best, Math.hypot(x - (ax + t * dx), y - (ay + t * dy)));
+        }
+      }
+      return best;
+    };
+    let best = null;
+    const search = (ax0, ay0, ax1, ay1, n) => {
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
+        const x = ax0 + (ax1 - ax0) * i / n, y = ay0 + (ay1 - ay0) * j / n;
+        if (!inside(x, y)) continue;
+        const d = distEdge(x, y);
+        if (!best || d > best.d) best = { x, y, d };
+      }
+    };
+    search(x0, y0, x1, y1, 28);
+    if (best) {
+      const sx = (x1 - x0) / 28, sy = (y1 - y0) / 28;
+      search(best.x - sx, best.y - sy, best.x + sx, best.y + sy, 8);
+    } else {
+      best = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, d: 0 };
+    }
+    return best;
+  }
+  const anchorCache = {};
+  function countryAnchor(c) {
+    if (anchorCache[c.c]) return anchorCache[c.c];
+    let main = null, bestA = -1;
+    for (const poly of c.p || []) { const a = ringArea(poly[0]); if (a > bestA) { bestA = a; main = poly; } }
+    const a = main ? poleOf(main) : { x: c.x, y: c.y };
+    anchorCache[c.c] = a;
+    return a;
+  }
+
+  // ---------- sea zone naming ----------
+  function llOf(x, y) { return [x / meta.scale - 180, meta.latTop - y / meta.scale]; }
+  function ringContainsLL(lon, lat, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  function seaNameForZone(z) {
+    const [lon, lat] = llOf(z.x, z.y);
+    let found = null, foundArea = Infinity;
+    for (const a of seaData.areas) {
+      for (const ring of a.r) {
+        if (!ringContainsLL(lon, lat, ring)) continue;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [x, y] of ring) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+        const area = (x1 - x0) * (y1 - y0);
+        if (area < foundArea) { foundArea = area; found = a.n; }
+      }
+    }
+    if (found) return found;
+    let n = z.n.replace(/ \((Open|Coastal)\)$/, '');
+    if (/^(North|South) (Atlantic|Pacific)$/.test(n)) n = n.split(' ')[1] + ' Ocean';
+    if (n === 'Yellow & East China Sea') n = 'Yellow & East China Seas';
+    if (n === 'Bering Sea & Gulf of Alaska') n = 'Bering Sea & Gulf of Alaska';
+    return n;
+  }
+
+  // ---------- tactical status button ----------
   function refreshTacBtn() {
-    const hit = state.selected;
-    if (!hit || hit.kind !== 'province' || state.view !== 'tactical') { tacBtn.classList.add('hidden'); return; }
-    const st = tactical[hit.obj.c] || 'neutral';
+    const sel = state.selected;
+    if (!sel || sel.level === 'sea' || state.view !== 'tactical') { tacBtn.classList.add('hidden'); return; }
+    const c = sel.country;
+    const st = tactical[c.c] || 'neutral';
     const label = st === 'neutral' ? 'Neutral' : TACTICAL[st].label;
-    tacBtn.textContent = hit.obj.cn + ' status: ' + label + '  (tap to change)';
+    tacBtn.textContent = c.n + ' status: ' + label + '  (tap to change)';
     tacBtn.dataset.status = st;
     tacBtn.classList.remove('hidden');
   }
 
-  function showInspector(hit) {
-    state.selected = hit;
+  // ---------- selection rendering ----------
+  function drawSelection() {
+    const sel = state.selected;
     gHighlight.clear();
-    if (!hit) { inspector.classList.add('hidden'); tacBtn.classList.add('hidden'); return; }
-    const o = hit.obj;
-    const terr = TERRAINS[o.t];
-    tracePolys(gHighlight, o.p);
-    gHighlight.fill({ color: 0xffffff, alpha: 0.16 });
-    tracePolys(gHighlight, o.p);
-    gHighlight.stroke({ color: 0xffe08a, width: 2.2, alpha: 0.95, pixelLine: true });
-    if (hit.urban) {
-      tracePolys(gHighlight, hit.urban.g);
-      gHighlight.stroke({ color: 0xffffff, width: 2, alpha: 0.9, pixelLine: true });
+    gSelCountry.clear();
+    if (!sel) return;
+    if (sel.level === 'sea') {
+      tracePolys(gHighlight, sel.obj.p);
+      gHighlight.fill({ color: 0xffffff, alpha: 0.12 });
+      tracePolys(gHighlight, sel.obj.p);
+      gHighlight.stroke({ color: 0xffe08a, width: 2.2, alpha: 0.95, pixelLine: true });
+      return;
     }
-    document.getElementById('inspKind').textContent = hit.kind === 'sea' ? 'Sea Zone' : 'Province';
-    document.getElementById('inspName').textContent = o.n;
-    document.getElementById('inspCountry').textContent = hit.kind === 'sea' ? 'International waters' : o.cn;
-    document.getElementById('inspSwatch').style.background = terr.color;
-    document.getElementById('inspTerrain').textContent = terr.label;
-    document.getElementById('inspMove').textContent = terr.move.toFixed(2) + '×';
-    document.getElementById('inspDef').textContent = terr.defense.toFixed(2) + '×';
-    document.getElementById('inspNear').textContent = (o.nc && o.nc.length) ? o.nc.join(', ') : '—';
-    if (hit.urban) {
-      const u = TERRAINS.urban;
-      urbanNote.textContent = 'Urban district: ' + hit.urban.n + ' · move ' + u.move.toFixed(2) + '× · defense ' + u.defense.toFixed(2) + '×';
-      urbanNote.classList.remove('hidden');
+    const c = sel.country;
+    if (c.p) {
+      tracePolys(gSelCountry, c.p);
+      gSelCountry.fill({ color: 0xffffff, alpha: sel.level === 'country' ? 0.12 : 0.05 });
+      traceOuter(gSelCountry, c.p);
+      gSelCountry.stroke({ color: 0x1a1206, width: 6 / cam.scale, alpha: 0.6 });
+      traceOuter(gSelCountry, c.p);
+      gSelCountry.stroke({ color: 0xffd45a, width: 2.8 / cam.scale, alpha: 1 });
+    }
+    if (sel.level === 'province' || sel.level === 'city') {
+      tracePolys(gHighlight, sel.obj.p);
+      gHighlight.fill({ color: 0xffffff, alpha: 0.2 });
+      tracePolys(gHighlight, sel.obj.p);
+      gHighlight.stroke({ color: 0xffffff, width: 2.2, alpha: 0.95, pixelLine: true });
+      if (sel.level === 'city' && sel.urban) {
+        tracePolys(gHighlight, sel.urban.g);
+        gHighlight.fill({ color: 0xffffff, alpha: 0.18 });
+        tracePolys(gHighlight, sel.urban.g);
+        gHighlight.stroke({ color: 0xffffff, width: 2.4, alpha: 1, pixelLine: true });
+      }
+    }
+  }
+
+  function terrainSummary(code) {
+    const list = provsByCountry[code] || [];
+    const tot = list.reduce((a, p) => a + (p.a || 1), 0) || 1;
+    const by = {};
+    for (const p of list) by[p.t] = (by[p.t] || 0) + (p.a || 1);
+    return Object.entries(by).sort((a, b) => b[1] - a[1])
+      .map(([t, a]) => TERRAINS[t].label + ' ' + Math.round(a / tot * 100) + '%').join(' · ');
+  }
+
+  function showSelection(sel) {
+    state.selected = sel;
+    drawSelection();
+    if (!sel) {
+      inspector.classList.add('hidden');
+      tacBtn.classList.add('hidden');
+      updateScaledElements();
+      return;
+    }
+    urbanNote.classList.add('hidden');
+    promptEl.classList.add('hidden');
+    backBtn.classList.add('hidden');
+    terrainRow.classList.remove('hidden');
+    statsEl.classList.remove('hidden');
+    nearEl.classList.remove('hidden');
+
+    if (sel.level === 'country') {
+      const c = sel.country;
+      const np = (provsByCountry[c.c] || []).length;
+      const nc = (citiesByCountry[c.c] || []).length;
+      $('inspKind').textContent = 'Country';
+      $('inspName').textContent = c.n;
+      $('inspCountry').textContent = np + (np === 1 ? ' province' : ' provinces') + ' · ' + nc + (nc === 1 ? ' major city' : ' major cities');
+      terrainRow.classList.add('hidden');
+      statsEl.classList.add('hidden');
+      nearLabel.textContent = 'Terrain';
+      $('inspNear').textContent = terrainSummary(c.c) || '—';
+      promptEl.textContent = 'Tap a province or city inside ' + c.n + ' to inspect it.';
+      promptEl.classList.remove('hidden');
+    } else if (sel.level === 'sea') {
+      const o = sel.obj;
+      const terr = TERRAINS[o.t];
+      $('inspKind').textContent = 'Sea Zone';
+      $('inspName').textContent = sel.name;
+      $('inspCountry').textContent = terr.label + ' · international waters';
+      $('inspSwatch').style.background = terr.color;
+      $('inspTerrain').textContent = terr.label;
+      $('inspMove').textContent = terr.move.toFixed(2) + '×';
+      $('inspDef').textContent = terr.defense.toFixed(2) + '×';
+      nearLabel.textContent = 'Nearby major cities';
+      $('inspNear').textContent = (o.nc && o.nc.length) ? o.nc.join(', ') : '—';
     } else {
-      urbanNote.classList.add('hidden');
+      const o = sel.obj;
+      const c = sel.country;
+      const isCity = sel.level === 'city';
+      const terr = isCity ? TERRAINS.urban : TERRAINS[o.t];
+      $('inspKind').textContent = isCity ? 'City' : 'Province';
+      $('inspName').textContent = isCity ? sel.urban.n : o.n;
+      $('inspCountry').textContent = isCity ? o.n + ' · ' + c.n : c.n;
+      $('inspSwatch').style.background = terr.color;
+      $('inspTerrain').textContent = isCity ? 'Urban district' : terr.label;
+      $('inspMove').textContent = terr.move.toFixed(2) + '×';
+      $('inspDef').textContent = terr.defense.toFixed(2) + '×';
+      nearLabel.textContent = 'Nearby major cities';
+      $('inspNear').textContent = (o.nc && o.nc.length) ? o.nc.join(', ') : '—';
+      if (isCity) {
+        const pt = TERRAINS[o.t];
+        urbanNote.textContent = 'Surrounding province: ' + pt.label + ' · move ' + pt.move.toFixed(2) + '× · defense ' + pt.defense.toFixed(2) + '×' +
+          (sel.urban.pop ? ' · population ' + (sel.urban.pop / 1e6).toFixed(1) + 'M' : '');
+        urbanNote.classList.remove('hidden');
+      }
+      backBtn.textContent = '← Back to ' + c.n;
+      backBtn.classList.remove('hidden');
     }
     inspector.classList.remove('hidden');
     refreshTacBtn();
+    updateScaledElements();
   }
+
+  // two-step drill-down: first tap selects the country, second tap inside it selects the province / city
+  function handleTap(wx, wy) {
+    const hit = pick(wx, wy);
+    const sel = state.selected;
+    if (!hit) { showSelection(null); return; }
+    if (hit.kind === 'sea') { showSelection({ level: 'sea', obj: hit.obj, name: seaNameForZone(hit.obj) }); return; }
+    const code = hit.obj.c;
+    const country = countryById[code];
+    const selCountry = sel && sel.level !== 'sea' ? sel.country.c : null;
+    if (selCountry !== code) { showSelection({ level: 'country', country }); return; }
+    if (hit.urban) showSelection({ level: 'city', country, obj: hit.obj, urban: hit.urban });
+    else showSelection({ level: 'province', country, obj: hit.obj });
+  }
+  // compatibility helper used by earlier verification scripts
+  function showInspector(hit) {
+    if (!hit) { showSelection(null); return; }
+    if (hit.kind === 'sea') { showSelection({ level: 'sea', obj: hit.obj, name: seaNameForZone(hit.obj) }); return; }
+    const country = countryById[hit.obj.c];
+    if (hit.urban) showSelection({ level: 'city', country, obj: hit.obj, urban: hit.urban });
+    else showSelection({ level: 'province', country, obj: hit.obj });
+  }
+
+  backBtn.addEventListener('click', () => {
+    const sel = state.selected;
+    if (sel && sel.country) showSelection({ level: 'country', country: sel.country });
+  });
 
   const STATUS_CYCLE = ['neutral', 'you', 'ally', 'enemy'];
   tacBtn.addEventListener('click', () => {
-    const hit = state.selected;
-    if (!hit || hit.kind !== 'province') return;
-    const cur = tactical[hit.obj.c] || 'neutral';
-    tactical[hit.obj.c] = STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length];
+    const sel = state.selected;
+    if (!sel || sel.level === 'sea') return;
+    const code = sel.country.c;
+    const cur = tactical[code] || 'neutral';
+    tactical[code] = STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length];
     drawPolitical();
     drawUrban();
     refreshTacBtn();
@@ -758,7 +1013,7 @@ async function main() {
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
       const wx = cam.x + sx / cam.scale, wy = cam.y + sy / cam.scale;
-      showInspector(pick(wx, wy));
+      handleTap(wx, wy);
     }
     if (pointers.size === 1) {
       const [p] = [...pointers.values()];
@@ -848,7 +1103,7 @@ async function main() {
   document.querySelectorAll('.close').forEach((b) => {
     b.addEventListener('click', () => {
       if (b.dataset.close === 'legend') legend.classList.add('collapsed');
-      else showInspector(null);
+      else showSelection(null);
     });
   });
 
@@ -871,7 +1126,7 @@ async function main() {
   loading.classList.add('done');
   setTimeout(() => loading.remove(), 500);
 
-  window.OCW = { app, cam, provinces, zones, cities, countries, districts, pick, showInspector, state, resetView, focusBox, setView, tactical };
+  window.OCW = { app, cam, provinces, zones, cities, countries, districts, pick, showInspector, showSelection, handleTap, state, resetView, focusBox, setView, tactical, countryAnchor, seaNameForZone };
 }
 
 main().catch((err) => {

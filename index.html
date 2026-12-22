@@ -27,7 +27,7 @@
         <button data-layer="satellite" class="tog on" title="Satellite imagery">Satellite</button>
         <button data-layer="provinces" class="tog on" title="Province borders">Provinces</button>
         <button data-layer="cities" class="tog on" title="Cities &amp; urban districts">Cities</button>
-        <button data-layer="labels" class="tog on" title="Country labels">Labels</button>
+        <button data-layer="labels" class="tog on" title="Ocean &amp; sea names">Labels</button>
       </div>
       <div class="zoomers">
         <button id="zoomOut" aria-label="Zoom out">−</button>
@@ -42,11 +42,12 @@
     <div class="panel-head"><span>Terrain Legend</span><button class="close" data-close="legend" aria-label="Close legend">×</button></div>
     <div class="legend-cols"><span></span><span>Move</span><span>Defense</span></div>
     <ul id="legendList"></ul>
-    <div id="tacLegend" class="tac-legend hidden"><div class="panel-head" style="margin-top:8px"><span>Tactical Demo (USA perspective)</span></div><ul class="tac-list"><li><span class="swatch" style="background:#1f8fff"></span>You (USA)</li><li><span class="swatch" style="background:#5cc8ff"></span>Ally</li><li><span class="swatch" style="background:#e0342f"></span>Enemy</li><li><span class="swatch" style="background:transparent"></span>Neutral (pure satellite)</li></ul><p class="legend-note">Open a province and tap its status button to cycle Neutral → Yours → Ally → Enemy.</p></div>
+    <div id="tacLegend" class="tac-legend hidden"><div class="panel-head" style="margin-top:8px"><span>Tactical Demo (USA perspective)</span></div><ul class="tac-list"><li><span class="swatch" style="background:#1f8fff"></span>You (USA)</li><li><span class="swatch" style="background:#5cc8ff"></span>Ally</li><li><span class="swatch" style="background:#e0342f"></span>Enemy</li><li><span class="swatch" style="background:transparent"></span>Neutral (pure satellite)</li></ul><p class="legend-note">Select a country and tap its status button to cycle Neutral → Yours → Ally → Enemy.</p></div>
     <p class="legend-note">Move = movement speed multiplier. Defense = combat defense multiplier. Ocean values apply to naval movement.</p>
   </aside>
 
   <section id="inspector" class="panel hidden" aria-live="polite">
+    <button id="inspBack" class="back-btn hidden">← Back</button>
     <div class="panel-head"><span id="inspKind">Province</span><button class="close" data-close="inspector" aria-label="Close">×</button></div>
     <h2 id="inspName">—</h2>
     <div id="inspCountry" class="muted"></div>
@@ -58,9 +59,10 @@
       <div class="stat"><span class="stat-label">Defense</span><span class="stat-val" id="inspDef">—</span></div>
     </div>
     <div class="near"><span class="stat-label">Nearby major cities</span><div id="inspNear">—</div></div>
+    <div id="inspPrompt" class="insp-prompt hidden"></div>
   </section>
 
-  <div id="hint">Drag to pan · Pinch or scroll to zoom · Tap a province or sea zone to inspect</div>
+  <div id="hint">Drag to pan · Pinch or scroll to zoom · Tap a country to select it, then tap a province or city inside it</div>
   <div id="loading"><div class="spinner"></div><div>Loading world map…</div></div>
   <div id="coords"></div>
 
