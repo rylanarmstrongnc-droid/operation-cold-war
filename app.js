@@ -6,7 +6,8 @@ import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Ass
 
 const state = {
   view: 'political', // 'political' | 'tactical'
-  layers: { satellite: true, provinces: true, cities: true, labels: true },
+  layers: { satellite: true, provinces: true, cities: true, labels: true, routes: true },
+  highways: new Set(), // province ids with a built Military Highway
   selected: null, // { level: 'country'|'province'|'city'|'sea', ... }
 };
 
@@ -203,8 +204,9 @@ async function main() {
       .map((u) => fetch(u).then((r) => { if (!r.ok) throw new Error('Failed to load ' + u); return r.json(); })),
     Assets.load('./data/world_satellite.webp'),
     fetch('./data/sea_labels.json').then((r) => { if (!r.ok) throw new Error('Failed to load sea labels'); return r.json(); }),
+    fetch('./data/routes.json').then((r) => { if (!r.ok) throw new Error('Failed to load routes'); return r.json(); }),
   ]);
-  const [seaData] = extraData;
+  const [seaData, routeData] = extraData;
 
   const meta = provData.meta;
   const TERRAINS = meta.terrains;
@@ -263,13 +265,28 @@ async function main() {
   const gCoast = new Graphics();
   const urbanLayer = new Container();
   const gHighlight = new Graphics();
+  const laneLayer = new Container();
+  const gLanes = new Graphics();
+  const gLanePorts = new Graphics();
+  laneLayer.addChild(gLanes, gLanePorts);
+  const roadLayer = new Container();
+  const gRoadCasing = new Graphics();
+  const gRoadSecondary = new Graphics();
+  const gRoadPrimary = new Graphics();
+  roadLayer.addChild(gRoadCasing, gRoadSecondary, gRoadPrimary);
+  const highwayLayer = new Container();
+  const gHwyCasing = new Graphics();
+  const gHwyCore = new Graphics();
+  const gHwyCenter = new Graphics();
+  highwayLayer.addChild(gHwyCasing, gHwyCore, gHwyCenter);
   const cityLayer = new Container();
   const seaLabelLayer = new Container();
   const gSelCountry = new Graphics();
   const selLabelLayer = new Container();
 
   world.addChild(gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
-    landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, urbanLayer, gHighlight,
+    landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, laneLayer, urbanLayer,
+    roadLayer, highwayLayer, gHighlight,
     cityLayer, gSelCountry, seaLabelLayer, selLabelLayer);
 
   function tracePolys(g, polys) {
@@ -361,17 +378,17 @@ async function main() {
     gProvBorders.clear();
     if (!state.layers.provinces) return;
     for (const p of provinces) tracePolys(gProvBorders, p.p);
-    gProvBorders.stroke({ color: 0x0a1018, width: 1, alpha: 0.45, pixelLine: true });
+    gProvBorders.stroke({ color: 0x05090f, width: 1.3, alpha: 0.62, pixelLine: true });
     for (const p of provinces) tracePolys(gProvBorders, p.p);
-    gProvBorders.stroke({ color: 0xffffff, width: 1, alpha: 0.10, pixelLine: true });
+    gProvBorders.stroke({ color: 0xffffff, width: 1, alpha: 0.16, pixelLine: true });
   }
 
   function drawCountryBorders() {
     gCountryBorders.clear();
     for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
-    gCountryBorders.stroke({ color: 0x05080c, width: 3.0, alpha: 0.55, pixelLine: true });
+    gCountryBorders.stroke({ color: 0x03060a, width: 3.6, alpha: 0.75, pixelLine: true });
     for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
-    gCountryBorders.stroke({ color: 0xfff1c9, width: 1.3, alpha: 0.95, pixelLine: true });
+    gCountryBorders.stroke({ color: 0xfff4d2, width: 1.5, alpha: 1, pixelLine: true });
   }
 
   function drawLakes() {
@@ -387,7 +404,9 @@ async function main() {
   function drawCoast() {
     gCoast.clear();
     for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
-    gCoast.stroke({ color: 0xb8ecff, width: 2.2, alpha: 0.22, pixelLine: true });
+    gCoast.stroke({ color: 0x02101c, width: 4.2, alpha: 0.6, pixelLine: true });
+    for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
+    gCoast.stroke({ color: 0xd6f4ff, width: 1.4, alpha: 0.8, pixelLine: true });
   }
 
   // ---------- urban districts ----------
@@ -479,6 +498,156 @@ async function main() {
   selDetailLabel.visible = false;
   selLabelLayer.addChild(selCountryLabel, selDetailLabel);
 
+  // ---------- roads, military highways, maritime lanes & ports ----------
+  const HW_KEY = 'ocw.militaryHighways.v1';
+  const HIGHWAY_BONUS = (routeData.meta && routeData.meta.highwayBonus) || 1.5;
+  try {
+    const saved = JSON.parse(localStorage.getItem(HW_KEY) || '[]');
+    if (Array.isArray(saved)) for (const id of saved) if (provById[id]) state.highways.add(id);
+  } catch (_) {}
+  function saveHighways() {
+    try { localStorage.setItem(HW_KEY, JSON.stringify([...state.highways])); } catch (_) {}
+  }
+
+  const roads = routeData.roads || [];
+  const lanes = routeData.lanes || [];
+  const ports = routeData.ports || [];
+  const roadsByProv = {};
+  roads.forEach((r, i) => {
+    (roadsByProv[r.a] ||= []).push(i);
+    if (r.b !== r.a) (roadsByProv[r.b] ||= []).push(i);
+  });
+  const portsByProv = {};
+  for (const p of ports) (portsByProv[p.p] ||= []).push(p);
+
+  function tracePts(g, pts) {
+    if (!pts || pts.length < 2) return;
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  }
+  // split a polyline into dash segments of length `dash` separated by `gap` (world units)
+  function dashPts(pts, dash, gap) {
+    const out = [];
+    let on = true, remain = dash, cur = null;
+    for (let i = 0; i < pts.length - 1; i++) {
+      let [x0, y0] = pts[i];
+      const [x1, y1] = pts[i + 1];
+      let segLen = Math.hypot(x1 - x0, y1 - y0);
+      if (segLen < 1e-6) continue;
+      const ux = (x1 - x0) / segLen, uy = (y1 - y0) / segLen;
+      while (segLen > 1e-6) {
+        const step = Math.min(remain, segLen);
+        const nx = x0 + ux * step, ny = y0 + uy * step;
+        if (on) {
+          if (!cur) cur = [[x0, y0]];
+          cur.push([nx, ny]);
+        }
+        x0 = nx; y0 = ny;
+        segLen -= step;
+        remain -= step;
+        if (remain <= 1e-6) {
+          if (on && cur) { out.push(cur); cur = null; }
+          on = !on;
+          remain = on ? dash : gap;
+        }
+      }
+    }
+    if (on && cur) out.push(cur);
+    return out;
+  }
+
+  const roadScreenWidth = (z, kind) => {
+    const t = Math.max(0, Math.min(1, (Math.log(Math.max(z, 0.5)) / Math.log(2)) / 3));
+    if (kind === 'secondary') return 0.55 + 0.85 * t;
+    if (kind === 'primary') return 1.05 + 1.35 * t;
+    if (kind === 'casing') return 1.0 + 1.2 * t;
+    if (kind === 'hwy') return 2.6 + 2.6 * t;
+    return 1;
+  };
+
+  let lastRouteKey = '';
+  function drawRoutes(force) {
+    const s = cam.scale;
+    const z = s / fitScale();
+    const key = s.toFixed(4) + '|' + state.layers.routes + '|' + state.highways.size + '|' + [...state.highways].join(',');
+    if (!force && key === lastRouteKey) return;
+    lastRouteKey = key;
+    const vis = state.layers.routes;
+    laneLayer.visible = vis;
+    roadLayer.visible = vis;
+    highwayLayer.visible = vis;
+    gLanes.clear(); gLanePorts.clear();
+    gRoadCasing.clear(); gRoadSecondary.clear(); gRoadPrimary.clear();
+    gHwyCasing.clear(); gHwyCore.clear(); gHwyCenter.clear();
+    if (!vis) return;
+    const px = (w) => w / s; // screen px -> world units
+
+    // maritime lanes (dashed)
+    const dashScale = Math.max(0.8, Math.min(1.4, Math.sqrt(z)));
+    for (const L of lanes) {
+      const trunk = L.k === 'trunk' || L.k === 'canal';
+      const fade = trunk ? 1 : Math.max(0, Math.min(1, (z - 0.9) / 0.9));
+      if (fade <= 0.02) continue;
+      const dash = px((trunk ? 9 : 5.5) * dashScale), gap = px((trunk ? 6 : 4.5) * dashScale);
+      const segs = dashPts(L.pts, dash, gap);
+      for (const seg of segs) tracePts(gLanes, seg);
+      gLanes.stroke({
+        color: L.k === 'canal' ? 0xb8f3ff : trunk ? 0x9fe6ff : 0xbfeeff,
+        width: px(trunk ? 1.5 : 1.0),
+        alpha: (trunk ? 0.78 : 0.55) * fade,
+        cap: 'round',
+      });
+    }
+    // port anchors + approach spurs
+    const portFade = Math.max(0, Math.min(1, (z - 0.8) / 0.8));
+    for (const p of ports) {
+      if (!p.hub && z < 1.8) continue;
+      const a = (p.hub ? 0.9 : 0.7) * (p.hub ? Math.max(portFade, 0.35) : Math.max(0, Math.min(1, (z - 1.8) / 1.0)));
+      if (a <= 0.02) continue;
+      gLanePorts.moveTo(p.x, p.y).lineTo(p.ax, p.ay);
+      gLanePorts.stroke({ color: 0xd8f6ff, width: px(0.9), alpha: a * 0.7 });
+      const r = px(p.hub ? 3.1 : 2.3);
+      // anchor glyph: ring + shank + flukes
+      gLanePorts.circle(p.ax, p.ay - r * 0.95, r * 0.32).stroke({ color: 0xe8fbff, width: px(0.9), alpha: a });
+      gLanePorts.moveTo(p.ax, p.ay - r * 0.62).lineTo(p.ax, p.ay + r * 0.95);
+      gLanePorts.moveTo(p.ax - r * 0.62, p.ay - r * 0.25).lineTo(p.ax + r * 0.62, p.ay - r * 0.25);
+      gLanePorts.moveTo(p.ax - r * 0.85, p.ay + r * 0.35).quadraticCurveTo(p.ax - r * 0.6, p.ay + r * 1.05, p.ax, p.ay + r * 0.95);
+      gLanePorts.moveTo(p.ax + r * 0.85, p.ay + r * 0.35).quadraticCurveTo(p.ax + r * 0.6, p.ay + r * 1.05, p.ax, p.ay + r * 0.95);
+      gLanePorts.stroke({ color: 0xe8fbff, width: px(1.0), alpha: a, cap: 'round' });
+    }
+
+    // standard roads
+    const secFade = Math.max(0, Math.min(1, (z - 1.15) / 1.1));
+    const priFade = 0.45 + 0.55 * Math.max(0, Math.min(1, (z - 0.7) / 0.8));
+    const isHwy = (r) => state.highways.has(r.a) || state.highways.has(r.b);
+    const casingW = roadScreenWidth(z, 'casing');
+    for (const r of roads) {
+      if (isHwy(r)) continue;
+      if (r.k === 'secondary' && secFade <= 0.02) continue;
+      tracePts(gRoadCasing, r.pts);
+    }
+    gRoadCasing.stroke({ color: 0x1a120a, width: px(roadScreenWidth(z, 'primary') + casingW), alpha: 0.42 * priFade, cap: 'round', join: 'round' });
+    for (const r of roads) {
+      if (isHwy(r) || r.k !== 'secondary' || secFade <= 0.02) continue;
+      tracePts(gRoadSecondary, r.pts);
+    }
+    gRoadSecondary.stroke({ color: 0xf3e6c8, width: px(roadScreenWidth(z, 'secondary')), alpha: 0.7 * secFade, cap: 'round', join: 'round' });
+    for (const r of roads) {
+      if (isHwy(r) || r.k !== 'primary') continue;
+      tracePts(gRoadPrimary, r.pts);
+    }
+    gRoadPrimary.stroke({ color: 0xfff1cf, width: px(roadScreenWidth(z, 'primary')), alpha: 0.88 * priFade, cap: 'round', join: 'round' });
+
+    // military highways: bold dual-stroke amber/gold
+    const hw = roadScreenWidth(z, 'hwy');
+    for (const r of roads) if (isHwy(r)) tracePts(gHwyCasing, r.pts);
+    gHwyCasing.stroke({ color: 0x2a1a02, width: px(hw + 2.2), alpha: 0.85, cap: 'round', join: 'round' });
+    for (const r of roads) if (isHwy(r)) tracePts(gHwyCore, r.pts);
+    gHwyCore.stroke({ color: 0xffb627, width: px(hw), alpha: 1, cap: 'round', join: 'round' });
+    for (const r of roads) if (isHwy(r)) tracePts(gHwyCenter, r.pts);
+    gHwyCenter.stroke({ color: 0xfff0b0, width: px(Math.max(0.8, hw * 0.32)), alpha: 0.95, cap: 'round', join: 'round' });
+  }
+
   // ---------- camera ----------
   const cam = { x: 0, y: 0, scale: 1 };
   let minScale = 0.1;
@@ -527,6 +696,7 @@ async function main() {
     cityLayer.visible = state.layers.cities;
     urbanLayer.visible = state.layers.cities;
 
+    drawRoutes();
     drawSelection();
     updateSelectionLabels();
     updateSeaLabels(z);
@@ -850,6 +1020,7 @@ async function main() {
     if (!sel) {
       inspector.classList.add('hidden');
       tacBtn.classList.add('hidden');
+      hwyBox.classList.add('hidden');
       updateScaledElements();
       return;
     }
@@ -908,6 +1079,7 @@ async function main() {
       backBtn.textContent = '← Back to ' + c.n;
       backBtn.classList.remove('hidden');
     }
+    refreshHwyBox();
     inspector.classList.remove('hidden');
     refreshTacBtn();
     updateScaledElements();
@@ -950,6 +1122,49 @@ async function main() {
     drawPolitical();
     drawUrban();
     refreshTacBtn();
+  });
+
+
+  // ---------- military highways (buildable upgrade, persisted in localStorage) ----------
+  const hwyBox = document.getElementById('hwyBox');
+  const hwyBtn = document.getElementById('hwyBtn');
+  function fmt(x) { return x.toFixed(2) + '×'; }
+  function refreshHwyBox() {
+    const sel = state.selected;
+    if (!sel || (sel.level !== 'province' && sel.level !== 'city')) { hwyBox.classList.add('hidden'); return; }
+    const prov = sel.obj;
+    const links = roadsByProv[prov.id] || [];
+    const built = state.highways.has(prov.id);
+    const terr = sel.level === 'city' ? TERRAINS.urban : TERRAINS[prov.t];
+    const base = terr.move;
+    const eff = built ? base * HIGHWAY_BONUS : base;
+    const upgraded = links.filter((i) => state.highways.has(roads[i].a) || state.highways.has(roads[i].b)).length;
+    const isPort = !!portsByProv[prov.id];
+    $('hwyLinks').textContent = links.length
+      ? links.length + (links.length === 1 ? ' road link' : ' road links') + (upgraded ? ' · ' + upgraded + ' highway' : '')
+      : (isPort ? 'No road links · port' : 'No road links');
+    const sp = $('hwySpeed');
+    sp.textContent = built ? fmt(base) + ' → ' + fmt(eff) + ' (+50%)' : fmt(base);
+    sp.classList.toggle('built', built);
+    $('hwyNote').textContent = built
+      ? 'Military Highway built: connected road links upgraded, travel time cut by ' + Math.round((1 - 1 / HIGHWAY_BONUS) * 100) + '%.'
+      : (links.length ? 'Standard roads: baseline terrain speed. Build a Military Highway for a ' + HIGHWAY_BONUS.toFixed(1) + '× travel speed bonus.'
+        : 'No connecting roads in this province.');
+    hwyBtn.textContent = built ? 'Demolish Military Highway' : 'Build Military Highway';
+    hwyBtn.classList.toggle('built', built);
+    hwyBtn.disabled = !built && links.length === 0;
+    hwyBtn.style.opacity = hwyBtn.disabled ? '0.45' : '1';
+    hwyBox.classList.remove('hidden');
+  }
+  hwyBtn.addEventListener('click', () => {
+    const sel = state.selected;
+    if (!sel || (sel.level !== 'province' && sel.level !== 'city')) return;
+    const id = sel.obj.id;
+    if (state.highways.has(id)) state.highways.delete(id);
+    else state.highways.add(id);
+    saveHighways();
+    drawRoutes(true);
+    refreshHwyBox();
   });
 
   // ---------- input: mouse + touch ----------
@@ -1126,7 +1341,7 @@ async function main() {
   loading.classList.add('done');
   setTimeout(() => loading.remove(), 500);
 
-  window.OCW = { app, cam, provinces, zones, cities, countries, districts, pick, showInspector, showSelection, handleTap, state, resetView, focusBox, setView, tactical, countryAnchor, seaNameForZone };
+  window.OCW = { roads, lanes, ports, roadsByProv, drawRoutes, app, cam, provinces, zones, cities, countries, districts, pick, showInspector, showSelection, handleTap, state, resetView, focusBox, setView, tactical, countryAnchor, seaNameForZone };
 }
 
 main().catch((err) => {
