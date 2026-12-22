@@ -88,3 +88,20 @@ button:active { transform: scale(0.96); }
   #inspector { left: 8px; right: 8px; width: auto; bottom: calc(8px + var(--safe-bot)); }
   #hint { display: none; }
 }
+
+/* segmented Political | Tactical toggle */
+.seg { display: flex; border: 1px solid var(--gold); border-radius: 8px; overflow: hidden; }
+.seg-btn { border: none; border-radius: 0; background: rgba(255,255,255,0.04); min-height: 30px; font-weight: 700; letter-spacing: 0.4px; }
+.seg-btn.on { background: rgba(217,180,91,0.32); color: #ffe6a3; }
+.urban-note { margin-top: 4px; font-size: 12px; color: #cfd8e3; }
+.urban-note.hidden, .tac-btn.hidden, .tac-legend.hidden { display: none; }
+.tac-btn { display: block; width: 100%; margin-top: 8px; font-weight: 700; border-color: rgba(217,180,91,0.6); }
+.tac-btn[data-status="you"] { background: rgba(31,143,255,0.45); }
+.tac-btn[data-status="ally"] { background: rgba(92,200,255,0.35); }
+.tac-btn[data-status="enemy"] { background: rgba(224,52,47,0.45); }
+.tac-list { list-style: none; margin: 0; padding: 0; }
+.tac-list li { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 2px 0; }
+@media (max-width: 720px) {
+  .controls { gap: 6px; }
+  .seg-btn { padding: 5px 8px; }
+}

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#07131f" />
   <title>Operation Cold War — World Layer</title>
   <link rel="stylesheet" href="./style.css" />
@@ -19,10 +19,14 @@
       <span class="brand-sub">World Layer</span>
     </div>
     <div class="controls">
+      <div class="seg" id="viewSeg" role="tablist" aria-label="Map view">
+        <button data-view="political" class="seg-btn on">Political</button>
+        <button data-view="tactical" class="seg-btn">Tactical</button>
+      </div>
       <div class="toggles" id="toggles">
-        <button data-layer="terrain" class="tog on" title="Terrain colors">Terrain</button>
+        <button data-layer="satellite" class="tog on" title="Satellite imagery">Satellite</button>
         <button data-layer="provinces" class="tog on" title="Province borders">Provinces</button>
-        <button data-layer="cities" class="tog on" title="City markers">Cities</button>
+        <button data-layer="cities" class="tog on" title="Cities &amp; urban districts">Cities</button>
         <button data-layer="labels" class="tog on" title="Country labels">Labels</button>
       </div>
       <div class="zoomers">
@@ -38,6 +42,7 @@
     <div class="panel-head"><span>Terrain Legend</span><button class="close" data-close="legend" aria-label="Close legend">×</button></div>
     <div class="legend-cols"><span></span><span>Move</span><span>Defense</span></div>
     <ul id="legendList"></ul>
+    <div id="tacLegend" class="tac-legend hidden"><div class="panel-head" style="margin-top:8px"><span>Tactical Demo (USA perspective)</span></div><ul class="tac-list"><li><span class="swatch" style="background:#1f8fff"></span>You (USA)</li><li><span class="swatch" style="background:#5cc8ff"></span>Ally</li><li><span class="swatch" style="background:#e0342f"></span>Enemy</li><li><span class="swatch" style="background:transparent"></span>Neutral (pure satellite)</li></ul><p class="legend-note">Open a province and tap its status button to cycle Neutral → Yours → Ally → Enemy.</p></div>
     <p class="legend-note">Move = movement speed multiplier. Defense = combat defense multiplier. Ocean values apply to naval movement.</p>
   </aside>
 
@@ -45,6 +50,8 @@
     <div class="panel-head"><span id="inspKind">Province</span><button class="close" data-close="inspector" aria-label="Close">×</button></div>
     <h2 id="inspName">—</h2>
     <div id="inspCountry" class="muted"></div>
+    <div id="inspUrban" class="urban-note hidden"></div>
+    <button id="tacStatus" class="tac-btn hidden" title="Tap to cycle tactical status">Status: Neutral</button>
     <div class="terrain-row"><span id="inspSwatch" class="swatch"></span><span id="inspTerrain">—</span></div>
     <div class="stats">
       <div class="stat"><span class="stat-label">Movement</span><span class="stat-val" id="inspMove">—</span></div>

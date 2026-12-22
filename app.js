@@ -1,29 +1,208 @@
 // Operation Cold War — World Layer (PixiJS 8)
-// Visual world map only: terrain, provinces, sea zones, cities, country labels.
-import { Application, Container, Graphics, Text, TextStyle } from './vendor/pixi.min.mjs';
-
-const POLITICAL_PALETTE = ['#4f6d8c', '#7a5f86', '#5f8577', '#8a6a55', '#6d7a4f', '#856070', '#4f7f8c', '#7d7450'];
+// Satellite + bathymetry base, translucent political / tactical shading, textured sea zones,
+// localized urban districts, cities, country labels. Visual world layer only.
+import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Assets, TilingSprite, Matrix }
+  from './vendor/pixi.min.mjs';
 
 const state = {
-  layers: { terrain: true, provinces: true, cities: true, labels: true },
+  view: 'political', // 'political' | 'tactical'
+  layers: { satellite: true, provinces: true, cities: true, labels: true },
   selected: null,
 };
+
+// ---------------- procedural tileable textures ----------------
+function makeCanvas(size) {
+  const c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  return c;
+}
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+// draw a shape at (x,y) and at wrapped offsets so the tile is seamless
+function wrapped(size, x, y, fn) {
+  for (const dx of [-size, 0, size]) for (const dy of [-size, 0, size]) {
+    const px = x + dx, py = y + dy;
+    if (px > -40 && px < size + 40 && py > -40 && py < size + 40) fn(px, py);
+  }
+}
+
+function texMountains() {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
+  const r = rng(11);
+  for (let i = 0; i < 26; i++) {
+    const x = r() * S, y = r() * S, w = 9 + r() * 12, h = 7 + r() * 9;
+    wrapped(S, x, y, (px, py) => {
+      // shadowed right face
+      g.fillStyle = 'rgba(20,14,8,0.30)';
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w * 0.55, py + h * 0.5); g.lineTo(px, py + h * 0.5); g.closePath(); g.fill();
+      // lit left face
+      g.fillStyle = 'rgba(255,248,230,0.22)';
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px - w * 0.55, py + h * 0.5); g.lineTo(px, py + h * 0.5); g.closePath(); g.fill();
+      // ridge outline
+      g.strokeStyle = 'rgba(30,22,14,0.55)'; g.lineWidth = 1.1;
+      g.beginPath(); g.moveTo(px - w * 0.55, py + h * 0.5); g.lineTo(px, py - h); g.lineTo(px + w * 0.55, py + h * 0.5); g.stroke();
+      // snow cap hint
+      g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 0.8;
+      g.beginPath(); g.moveTo(px - w * 0.12, py - h * 0.62); g.lineTo(px, py - h); g.lineTo(px + w * 0.12, py - h * 0.62); g.stroke();
+    });
+  }
+  return c;
+}
+function texForests() {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
+  const r = rng(23);
+  for (let i = 0; i < 150; i++) {
+    const x = r() * S, y = r() * S, rad = 2.2 + r() * 2.6;
+    wrapped(S, x, y, (px, py) => {
+      g.fillStyle = 'rgba(4,22,8,0.38)';
+      g.beginPath(); g.arc(px + 0.8, py + 0.9, rad, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(120,190,90,0.30)';
+      g.beginPath(); g.arc(px, py, rad * 0.85, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(190,230,150,0.22)';
+      g.beginPath(); g.arc(px - rad * 0.3, py - rad * 0.3, rad * 0.35, 0, Math.PI * 2); g.fill();
+    });
+  }
+  return c;
+}
+function texDeserts() {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
+  const r = rng(37);
+  for (let k = -2; k < 8; k++) {
+    const y0 = k * 20;
+    for (const [off, style, lw] of [[0, 'rgba(90,60,20,0.30)', 1.3], [-3, 'rgba(255,245,210,0.28)', 1.0]]) {
+      g.strokeStyle = style; g.lineWidth = lw;
+      g.beginPath();
+      for (let x = -4; x <= S + 4; x += 4) {
+        const y = y0 + off + Math.sin((x / S) * Math.PI * 4 + k) * 5 + Math.sin((x / S) * Math.PI * 2) * 2;
+        if (x === -4) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }
+  for (let i = 0; i < 420; i++) {
+    g.fillStyle = r() > 0.5 ? 'rgba(80,55,20,0.22)' : 'rgba(255,250,225,0.22)';
+    g.fillRect(r() * S, r() * S, 1, 1);
+  }
+  return c;
+}
+function texPlains() {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
+  const r = rng(53);
+  // subtle contour lines
+  for (let k = 0; k < 4; k++) {
+    g.strokeStyle = 'rgba(20,40,10,0.16)'; g.lineWidth = 1;
+    g.beginPath();
+    const cx = r() * S, cy = r() * S;
+    for (let a = 0; a <= Math.PI * 2 + 0.1; a += 0.2) {
+      const rad = 14 + k * 7 + Math.sin(a * 3 + k) * 3;
+      const x = cx + Math.cos(a) * rad * 1.4, y = cy + Math.sin(a) * rad;
+      if (a === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    for (const dx of [-S, 0, S]) { g.save(); g.translate(dx, 0); g.stroke(); g.restore(); }
+  }
+  for (let i = 0; i < 260; i++) {
+    const x = r() * S, y = r() * S;
+    g.strokeStyle = r() > 0.5 ? 'rgba(230,255,190,0.20)' : 'rgba(15,35,8,0.20)';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + 1.5, y - 3); g.stroke();
+  }
+  return c;
+}
+function texShallow() {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
+  g.strokeStyle = 'rgba(210,245,255,0.30)'; g.lineWidth = 1.1;
+  for (let k = -1; k < 9; k++) {
+    const y0 = k * 16;
+    g.beginPath();
+    for (let x = -8; x <= S + 8; x += 2) {
+      const y = y0 + Math.sin((x / S) * Math.PI * 4) * 3;
+      if (x === -8) g.moveTo(x, y); else {
+        // small wave crests
+        g.quadraticCurveTo(x - 1, y - 2.2, x, y);
+      }
+    }
+    g.stroke();
+  }
+  return c;
+}
+function texDeep() {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
+  g.strokeStyle = 'rgba(120,180,220,0.16)'; g.lineWidth = 1;
+  for (let k = 0; k <= S; k += 32) {
+    g.beginPath(); g.moveTo(k, 0); g.lineTo(k, S); g.stroke();
+    g.beginPath(); g.moveTo(0, k); g.lineTo(S, k); g.stroke();
+  }
+  // bathymetric contour arcs
+  g.strokeStyle = 'rgba(90,150,200,0.14)';
+  for (let k = 0; k < 3; k++) {
+    g.beginPath(); g.arc(64, 64, 18 + k * 14, 0.3, 2.6); g.stroke();
+  }
+  return c;
+}
+function texUrban() {
+  const S = 64, c = makeCanvas(S), g = c.getContext('2d');
+  const r = rng(71);
+  // city blocks
+  for (let y = 0; y < S; y += 8) for (let x = 0; x < S; x += 8) {
+    const v = r();
+    g.fillStyle = v > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.20)';
+    g.fillRect(x + 1.5, y + 1.5, 5, 5);
+  }
+  // streets
+  g.strokeStyle = 'rgba(255,255,255,0.34)'; g.lineWidth = 1;
+  for (let k = 0; k <= S; k += 8) {
+    g.beginPath(); g.moveTo(k + 0.5, 0); g.lineTo(k + 0.5, S); g.stroke();
+    g.beginPath(); g.moveTo(0, k + 0.5); g.lineTo(S, k + 0.5); g.stroke();
+  }
+  // diagonal avenue
+  g.strokeStyle = 'rgba(255,240,200,0.30)'; g.lineWidth = 1.6;
+  g.beginPath(); g.moveTo(0, S); g.lineTo(S, 0); g.stroke();
+  return c;
+}
+
+function tileTexture(canvas) {
+  const t = Texture.from(canvas);
+  t.source.addressMode = 'repeat';
+  return t;
+}
+
+// ---------------- colour helpers ----------------
+const hex = (c) => parseInt(c.replace('#', ''), 16);
+function shade(h, f) { // f<1 darken, f>1 lighten toward white
+  const n = hex(h);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  if (f <= 1) { r *= f; g *= f; b *= f; } else { const k = f - 1; r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k; }
+  return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
+}
+
+const TACTICAL = {
+  you:   { fill: '#1f8fff', city: '#073a80', label: 'Yours' },
+  ally:  { fill: '#2f7fe0', city: '#0f3566', label: 'Ally' },
+  enemy: { fill: '#e0342f', city: '#6e100e', label: 'Enemy' },
+};
+const NATO = ['CAN','GBR','FRA','DEU','ITA','ESP','PRT','NLD','BEL','LUX','DNK','NOR','ISL','POL','CZE','SVK','HUN',
+  'ROU','BGR','GRC','TUR','HRV','SVN','ALB','MNE','MKD','EST','LVA','LTU','FIN','SWE'];
+const KEY_ALLIES = ['JPN','KOR','AUS','NZL','PHL','ISR'];
+const ADVERSARIES = ['RUS','BLR','PRK','IRN','SYR'];
 
 async function main() {
   const app = new Application();
   await app.init({
     resizeTo: window,
-    background: '#07131f',
+    background: '#04101c',
     antialias: true,
     resolution: Math.min(window.devicePixelRatio || 1, 2),
     autoDensity: true,
   });
   document.getElementById('map').appendChild(app.canvas);
 
-  const [provData, countryData, cityData, oceanData] = await Promise.all(
-    ['./data/provinces.json', './data/countries.json', './data/cities.json', './data/ocean.json']
-      .map((u) => fetch(u).then((r) => { if (!r.ok) throw new Error('Failed to load ' + u); return r.json(); }))
-  );
+  const [provData, countryData, cityData, oceanData, urbanData, satTex] = await Promise.all([
+    ...['./data/provinces.json', './data/countries.json', './data/cities.json', './data/ocean.json', './data/urban.json']
+      .map((u) => fetch(u).then((r) => { if (!r.ok) throw new Error('Failed to load ' + u); return r.json(); })),
+    Assets.load('./data/world_satellite.webp'),
+  ]);
 
   const meta = provData.meta;
   const TERRAINS = meta.terrains;
@@ -33,25 +212,62 @@ async function main() {
   const cities = cityData.cities;
   const zones = oceanData.zones;
   const lakes = oceanData.lakes || [];
+  const districts = urbanData.districts;
 
+  const countryById = {};
+  for (const c of countries) countryById[c.c] = c;
+  const provById = {};
+  for (const p of provinces) provById[p.id] = p;
+
+  // tactical demo status
+  const tactical = {};
+  for (const c of countries) tactical[c.c] = 'neutral';
+  tactical.USA = 'you';
+  for (const a of [...NATO, ...KEY_ALLIES]) if (a in tactical) tactical[a] = 'ally';
+  for (const a of ADVERSARIES) if (a in tactical) tactical[a] = 'enemy';
+  // US territories follow the USA
+  for (const t of ['PRI', 'GUM', 'VIR', 'ASM', 'MNP']) if (t in tactical) tactical[t] = 'you';
+
+  // textures
+  const TX = {
+    mountains: tileTexture(texMountains()),
+    forests: tileTexture(texForests()),
+    deserts: tileTexture(texDeserts()),
+    plains: tileTexture(texPlains()),
+    shallow_ocean: tileTexture(texShallow()),
+    deep_ocean: tileTexture(texDeep()),
+    urban: tileTexture(texUrban()),
+  };
+
+  // ---------- scene graph ----------
   const world = new Container();
   app.stage.addChild(world);
 
-  const gOceanBase = new Graphics();
-  const gZones = new Graphics();
-  const gLand = new Graphics();
+  const gBackdrop = new Graphics();
+  const satSprite = new Sprite(satTex);
+  satSprite.width = MAP_W; satSprite.height = MAP_H;
+  const gFallbackLand = new Graphics(); // flat terrain colours if satellite is toggled off
+  const shallowMask = new Graphics();
+  const deepMask = new Graphics();
+  const shallowTex = new TilingSprite({ texture: TX.shallow_ocean, width: MAP_W, height: MAP_H });
+  const deepTex = new TilingSprite({ texture: TX.deep_ocean, width: MAP_W, height: MAP_H });
+  const gShallowTint = new Graphics();
+  const gZoneLines = new Graphics();
+  const landPatternLayer = new Container();
+  const gPolitical = new Graphics();
+  const gLakes = new Graphics();
   const gProvBorders = new Graphics();
   const gCountryBorders = new Graphics();
-  const gLakes = new Graphics();
   const gCoast = new Graphics();
+  const urbanLayer = new Container();
   const gHighlight = new Graphics();
   const cityLayer = new Container();
   const labelLayer = new Container();
   const cityLabelLayer = new Container();
-  world.addChild(gOceanBase, gZones, gLand, gLakes, gProvBorders, gCountryBorders, gCoast, gHighlight,
-    cityLayer, labelLayer, cityLabelLayer);
 
-  const hex = (c) => parseInt(c.replace('#', ''), 16);
+  world.addChild(gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
+    landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, urbanLayer, gHighlight,
+    cityLayer, labelLayer, cityLabelLayer);
 
   function tracePolys(g, polys) {
     for (const poly of polys) {
@@ -63,41 +279,78 @@ async function main() {
       }
     }
   }
-
-  gOceanBase.rect(-MAP_W, -MAP_H, MAP_W * 3, MAP_H * 3).fill({ color: hex(TERRAINS.deep_ocean.color) });
-  for (let lon = -180; lon <= 180; lon += 15) {
-    const x = (lon + 180) * meta.scale;
-    gOceanBase.moveTo(x, 0).lineTo(x, MAP_H);
-  }
-  for (let lat = meta.latBottom; lat <= meta.latTop; lat += 15) {
-    const y = (meta.latTop - lat) * meta.scale;
-    gOceanBase.moveTo(0, y).lineTo(MAP_W, y);
-  }
-  gOceanBase.stroke({ color: 0x3d7fa8, width: 1, alpha: 0.10, pixelLine: true });
-
-  function drawZones() {
-    gZones.clear();
-    for (const z of zones) {
-      tracePolys(gZones, z.p);
-      gZones.fill({ color: hex(TERRAINS[z.t].color) });
-    }
-    for (const z of zones) {
-      tracePolys(gZones, z.p);
-      gZones.stroke({ color: 0x6fb3d9, width: 1, alpha: 0.16, pixelLine: true });
+  function traceOuter(g, polys) {
+    for (const poly of polys) {
+      const ring = poly[0];
+      if (ring.length < 3) continue;
+      const flat = [];
+      for (const [x, y] of ring) flat.push(x, y);
+      g.poly(flat, true);
     }
   }
 
-  const politicalColor = {};
-  countries.forEach((c) => {
-    politicalColor[c.c] = POLITICAL_PALETTE[(c.c.charCodeAt(0) * 7 + c.c.charCodeAt(1) * 3 + c.c.charCodeAt(2)) % POLITICAL_PALETTE.length];
-  });
+  gBackdrop.rect(-MAP_W, -MAP_H, MAP_W * 3, MAP_H * 3).fill({ color: 0x06203a });
 
-  function drawLand() {
-    gLand.clear();
-    for (const p of provinces) {
-      tracePolys(gLand, p.p);
-      const col = state.layers.terrain ? TERRAINS[p.t].color : politicalColor[p.c];
-      gLand.fill({ color: hex(col) });
+  // sea zone masks + translucent styling
+  for (const z of zones) tracePolys(shallowMask, z.t === 'shallow_ocean' ? z.p : []);
+  shallowMask.fill({ color: 0xffffff });
+  for (const z of zones) tracePolys(deepMask, z.t === 'deep_ocean' ? z.p : []);
+  deepMask.fill({ color: 0xffffff });
+  shallowTex.mask = shallowMask;
+  deepTex.mask = deepMask;
+  shallowTex.alpha = 0.55;
+  deepTex.alpha = 0.45;
+  world.addChild(shallowMask, deepMask);
+  shallowMask.renderable = true; deepMask.renderable = true;
+  shallowMask.alpha = 0.001; deepMask.alpha = 0.001;
+
+  for (const z of zones) {
+    if (z.t === 'shallow_ocean') { tracePolys(gShallowTint, z.p); }
+  }
+  gShallowTint.fill({ color: 0x7fe3ff, alpha: 0.07 });
+  for (const z of zones) traceOuter(gZoneLines, z.p);
+  gZoneLines.stroke({ color: 0x9fdcff, width: 1, alpha: 0.13, pixelLine: true });
+
+  // land terrain pattern overlays (subtle, so the satellite imagery stays readable)
+  const PATTERN_ALPHA = { mountains: 0.55, forests: 0.5, deserts: 0.45, plains: 0.35 };
+  const patternSprites = [];
+  for (const t of ['plains', 'forests', 'deserts', 'mountains']) {
+    const mask = new Graphics();
+    for (const p of provinces) if (p.t === t) tracePolys(mask, p.p);
+    mask.fill({ color: 0xffffff });
+    mask.alpha = 0.001;
+    const ts = new TilingSprite({ texture: TX[t], width: MAP_W, height: MAP_H });
+    ts.mask = mask;
+    ts.alpha = PATTERN_ALPHA[t];
+    landPatternLayer.addChild(ts, mask);
+    patternSprites.push(ts);
+  }
+
+  function drawFallbackLand() {
+    gFallbackLand.clear();
+    if (state.layers.satellite) return;
+    for (const z of zones) { tracePolys(gFallbackLand, z.p); gFallbackLand.fill({ color: hex(TERRAINS[z.t].color) }); }
+    for (const p of provinces) { tracePolys(gFallbackLand, p.p); gFallbackLand.fill({ color: hex(TERRAINS[p.t].color) }); }
+  }
+
+  // political / tactical shading per country
+  function countryShade(c) {
+    if (state.view === 'political') return { fill: hex(c.col), alpha: 0.62, city: hex(c.dark) };
+    const st = tactical[c.c] || 'neutral';
+    if (st === 'neutral') return null;
+    const t = TACTICAL[st];
+    return { fill: hex(t.fill), alpha: st === 'you' ? 0.50 : 0.46, city: hex(t.city) };
+  }
+
+  function drawPolitical() {
+    gPolitical.clear();
+    gPolitical.blendMode = state.view === 'political' ? 'color' : 'normal';
+    for (const c of countries) {
+      if (!c.p) continue;
+      const s = countryShade(c);
+      if (!s) continue;
+      tracePolys(gPolitical, c.p);
+      gPolitical.fill({ color: s.fill, alpha: s.alpha });
     }
   }
 
@@ -105,13 +358,17 @@ async function main() {
     gProvBorders.clear();
     if (!state.layers.provinces) return;
     for (const p of provinces) tracePolys(gProvBorders, p.p);
-    gProvBorders.stroke({ color: 0x0a1420, width: 1, alpha: 0.55, pixelLine: true });
+    gProvBorders.stroke({ color: 0x0a1018, width: 1, alpha: 0.45, pixelLine: true });
+    for (const p of provinces) tracePolys(gProvBorders, p.p);
+    gProvBorders.stroke({ color: 0xffffff, width: 1, alpha: 0.10, pixelLine: true });
   }
 
   function drawCountryBorders() {
     gCountryBorders.clear();
     for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
-    gCountryBorders.stroke({ color: 0xf1e3b8, width: 1.4, alpha: 0.85, pixelLine: true });
+    gCountryBorders.stroke({ color: 0x05080c, width: 3.0, alpha: 0.55, pixelLine: true });
+    for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
+    gCountryBorders.stroke({ color: 0xfff1c9, width: 1.3, alpha: 0.95, pixelLine: true });
   }
 
   function drawLakes() {
@@ -121,22 +378,44 @@ async function main() {
       for (const [x, y] of rings[0]) flat.push(x, y);
       if (flat.length >= 6) gLakes.poly(flat, true);
     }
-    gLakes.fill({ color: 0x174a6e });
-    gLakes.stroke({ color: 0x9fc7de, width: 1, alpha: 0.25, pixelLine: true });
+    gLakes.fill({ color: 0x1d5f8a, alpha: 0.35 });
   }
 
   function drawCoast() {
     gCoast.clear();
     for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
-    gCoast.stroke({ color: 0x8fd0f0, width: 2.6, alpha: 0.18, pixelLine: true });
+    gCoast.stroke({ color: 0xb8ecff, width: 2.2, alpha: 0.22, pixelLine: true });
   }
 
-  drawZones();
-  drawLand();
+  // ---------- urban districts ----------
+  const urbanTexMatrix = new Matrix();
+  function drawUrban() {
+    urbanLayer.removeChildren().forEach((ch) => ch.destroy());
+    for (const d of districts) {
+      const c = countryById[d.c];
+      if (!c) continue;
+      const s = countryShade(c);
+      const gFill = new Graphics();
+      tracePolys(gFill, d.g);
+      if (s) gFill.fill({ color: s.city, alpha: 0.86 });
+      else gFill.fill({ color: 0x2a2f38, alpha: 0.62 });
+      const gTex = new Graphics();
+      tracePolys(gTex, d.g);
+      gTex.fill({ texture: TX.urban, matrix: urbanTexMatrix, alpha: 0.75 });
+      const gEdge = new Graphics();
+      tracePolys(gEdge, d.g);
+      gEdge.stroke({ color: s ? shade(c.col, 1.55) : 0xe8e8e8, width: 1.2, alpha: 0.9, pixelLine: true });
+      urbanLayer.addChild(gFill, gTex, gEdge);
+    }
+  }
+
+  drawFallbackLand();
   drawLakes();
   drawProvBorders();
   drawCountryBorders();
   drawCoast();
+  drawPolitical();
+  drawUrban();
 
   // ---------- cities ----------
   const cityMarkers = [];
@@ -157,10 +436,10 @@ async function main() {
     fontFamily: 'Georgia, "Times New Roman", serif',
     fontSize: 28,
     fontWeight: '600',
-    fill: '#f3ead0',
+    fill: '#f7f0dc',
     letterSpacing: 2,
     stroke: { color: '#050b12', width: 5, join: 'round' },
-    dropShadow: { color: '#000000', alpha: 0.5, blur: 2, distance: 1 },
+    dropShadow: { color: '#000000', alpha: 0.6, blur: 2, distance: 1 },
   });
   const countryLabels = [];
   const byImportance = [...countries].sort((a, b) => (a.lr - b.lr) || (b.a - a.a));
@@ -168,7 +447,7 @@ async function main() {
     const t = new Text({ text: c.n.toUpperCase(), style: labelStyle });
     t.anchor.set(0.5);
     t.position.set(c.x, c.y);
-    t.alpha = 0.9;
+    t.alpha = 0.92;
     labelLayer.addChild(t);
     countryLabels.push({ t, c });
   }
@@ -209,10 +488,23 @@ async function main() {
     else cam.y = Math.max(-marginY, Math.min(MAP_H - vh + marginY, cam.y));
   }
 
+  // keep pattern tiles a readable on-screen size at every zoom level
+  function updateTextureScales() {
+    const s = cam.scale;
+    const px = Math.max(0.35, Math.min(3.0, 0.9 / Math.sqrt(Math.max(s, 0.05)) * 0.75 + s * 0.55));
+    for (const ts of patternSprites) ts.tileScale.set(px);
+    shallowTex.tileScale.set(px);
+    deepTex.tileScale.set(px * 1.3);
+    const up = Math.max(0.25, Math.min(1.2, s * 0.9));
+    urbanTexMatrix.identity().scale(up, up);
+  }
+
   function applyCam() {
     clampCam();
     world.scale.set(cam.scale);
     world.position.set(-cam.x * cam.scale, -cam.y * cam.scale);
+    updateTextureScales();
+    drawUrban();
     updateScaledElements();
   }
 
@@ -222,6 +514,7 @@ async function main() {
     const z = s / fit;
     for (const m of cityMarkers) m.g.scale.set((1 / s) * Math.min(1.7, 0.85 + z * 0.12));
     cityLayer.visible = state.layers.cities;
+    urbanLayer.visible = state.layers.cities;
 
     labelLayer.visible = state.layers.labels;
     if (state.layers.labels) {
@@ -280,7 +573,6 @@ async function main() {
     cam.x = MAP_W / 2 - w / cam.scale / 2;
     cam.y = MAP_H / 2 - h / cam.scale / 2;
     if (h > w * 1.2) {
-      // portrait phones: zoom in a bit so the world isn't a thin strip, centered on Europe/Africa/Middle East
       cam.scale = fitScale() * 1.9;
       cam.x = 2100 - w / cam.scale / 2;
       cam.y = 600 - h / cam.scale / 2;
@@ -294,6 +586,17 @@ async function main() {
     cam.scale = ns;
     cam.x = wx - sx / ns;
     cam.y = wy - sy / ns;
+    applyCam();
+  }
+
+  // focus on a lon/lat box (used for verification screenshots)
+  function focusBox(lon0, lat0, lon1, lat1) {
+    const x0 = (lon0 + 180) * meta.scale, x1 = (lon1 + 180) * meta.scale;
+    const y0 = (meta.latTop - lat0) * meta.scale, y1 = (meta.latTop - lat1) * meta.scale;
+    const w = app.screen.width, h = app.screen.height;
+    cam.scale = Math.min(w / Math.abs(x1 - x0), h / Math.abs(y1 - y0));
+    cam.x = (x0 + x1) / 2 - w / cam.scale / 2;
+    cam.y = (y0 + y1) / 2 - h / cam.scale / 2;
     applyCam();
   }
 
@@ -323,25 +626,47 @@ async function main() {
   }
   for (const p of provinces) p._bb = bboxOf(p.p);
   for (const z of zones) z._bb = bboxOf(z.p);
+  for (const d of districts) d._bb = bboxOf(d.g);
   const inBB = (x, y, bb) => x >= bb[0] && x <= bb[2] && y >= bb[1] && y <= bb[3];
 
   function pick(wx, wy) {
-    for (const p of provinces) if (inBB(wx, wy, p._bb) && pointInPolys(wx, wy, p.p)) return { kind: 'province', obj: p };
+    let urban = null;
+    if (state.layers.cities) {
+      for (const d of districts) if (inBB(wx, wy, d._bb) && pointInPolys(wx, wy, d.g)) { urban = d; break; }
+    }
+    for (const p of provinces) if (inBB(wx, wy, p._bb) && pointInPolys(wx, wy, p.p)) return { kind: 'province', obj: p, urban };
     for (const z of zones) if (inBB(wx, wy, z._bb) && pointInPolys(wx, wy, z.p)) return { kind: 'sea', obj: z };
     return null;
   }
 
   const inspector = document.getElementById('inspector');
+  const tacBtn = document.getElementById('tacStatus');
+  const urbanNote = document.getElementById('inspUrban');
+
+  function refreshTacBtn() {
+    const hit = state.selected;
+    if (!hit || hit.kind !== 'province' || state.view !== 'tactical') { tacBtn.classList.add('hidden'); return; }
+    const st = tactical[hit.obj.c] || 'neutral';
+    const label = st === 'neutral' ? 'Neutral' : TACTICAL[st].label;
+    tacBtn.textContent = hit.obj.cn + ' status: ' + label + '  (tap to change)';
+    tacBtn.dataset.status = st;
+    tacBtn.classList.remove('hidden');
+  }
+
   function showInspector(hit) {
     state.selected = hit;
     gHighlight.clear();
-    if (!hit) { inspector.classList.add('hidden'); return; }
+    if (!hit) { inspector.classList.add('hidden'); tacBtn.classList.add('hidden'); return; }
     const o = hit.obj;
     const terr = TERRAINS[o.t];
     tracePolys(gHighlight, o.p);
-    gHighlight.fill({ color: 0xffffff, alpha: 0.18 });
+    gHighlight.fill({ color: 0xffffff, alpha: 0.16 });
     tracePolys(gHighlight, o.p);
     gHighlight.stroke({ color: 0xffe08a, width: 2.2, alpha: 0.95, pixelLine: true });
+    if (hit.urban) {
+      tracePolys(gHighlight, hit.urban.g);
+      gHighlight.stroke({ color: 0xffffff, width: 2, alpha: 0.9, pixelLine: true });
+    }
     document.getElementById('inspKind').textContent = hit.kind === 'sea' ? 'Sea Zone' : 'Province';
     document.getElementById('inspName').textContent = o.n;
     document.getElementById('inspCountry').textContent = hit.kind === 'sea' ? 'International waters' : o.cn;
@@ -350,8 +675,27 @@ async function main() {
     document.getElementById('inspMove').textContent = terr.move.toFixed(2) + '×';
     document.getElementById('inspDef').textContent = terr.defense.toFixed(2) + '×';
     document.getElementById('inspNear').textContent = (o.nc && o.nc.length) ? o.nc.join(', ') : '—';
+    if (hit.urban) {
+      const u = TERRAINS.urban;
+      urbanNote.textContent = 'Urban district: ' + hit.urban.n + ' · move ' + u.move.toFixed(2) + '× · defense ' + u.defense.toFixed(2) + '×';
+      urbanNote.classList.remove('hidden');
+    } else {
+      urbanNote.classList.add('hidden');
+    }
     inspector.classList.remove('hidden');
+    refreshTacBtn();
   }
+
+  const STATUS_CYCLE = ['neutral', 'you', 'ally', 'enemy'];
+  tacBtn.addEventListener('click', () => {
+    const hit = state.selected;
+    if (!hit || hit.kind !== 'province') return;
+    const cur = tactical[hit.obj.c] || 'neutral';
+    tactical[hit.obj.c] = STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length];
+    drawPolitical();
+    drawUrban();
+    refreshTacBtn();
+  });
 
   // ---------- input: mouse + touch ----------
   const canvas = app.canvas;
@@ -474,12 +818,28 @@ async function main() {
     legendList.appendChild(li);
   }
 
+  function setView(v) {
+    state.view = v;
+    document.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+    document.getElementById('tacLegend').classList.toggle('hidden', v !== 'tactical');
+    drawPolitical();
+    drawUrban();
+    refreshTacBtn();
+  }
+  document.querySelectorAll('.seg-btn').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+
+  function applyLayerVisibility() {
+    satSprite.visible = state.layers.satellite;
+    landPatternLayer.visible = true;
+    drawFallbackLand();
+  }
+
   document.querySelectorAll('.tog').forEach((btn) => {
     btn.addEventListener('click', () => {
       const layer = btn.dataset.layer;
       state.layers[layer] = !state.layers[layer];
       btn.classList.toggle('on', state.layers[layer]);
-      if (layer === 'terrain') drawLand();
+      if (layer === 'satellite') applyLayerVisibility();
       if (layer === 'provinces') drawProvBorders();
       applyCam();
     });
@@ -504,13 +864,14 @@ async function main() {
     }, 50);
   });
 
+  setView('political');
   resetView();
 
   const loading = document.getElementById('loading');
   loading.classList.add('done');
   setTimeout(() => loading.remove(), 500);
 
-  window.OCW = { app, cam, provinces, zones, cities, countries, pick, showInspector, state, resetView };
+  window.OCW = { app, cam, provinces, zones, cities, countries, districts, pick, showInspector, state, resetView, focusBox, setView, tactical };
 }
 
 main().catch((err) => {
