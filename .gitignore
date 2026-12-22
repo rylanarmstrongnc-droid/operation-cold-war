@@ -1,0 +1,5 @@
+.venv/
+raw/
+scripts/__pycache__/
+preview.png
+shot_*.png

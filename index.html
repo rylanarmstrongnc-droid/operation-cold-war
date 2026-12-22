@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#07131f" />
+  <title>Operation Cold War — World Layer</title>
+  <link rel="stylesheet" href="./style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%230b2a45' stroke='%23d9b45b' stroke-width='2'/><path d='M4 16h24M16 4c5 4 5 20 0 24M16 4c-5 4-5 20 0 24' fill='none' stroke='%23d9b45b' stroke-width='1.5'/></svg>" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <header id="topbar">
+    <div class="brand">
+      <span class="brand-mark">◈</span>
+      <span class="brand-title">OPERATION COLD WAR</span>
+      <span class="brand-sub">World Layer</span>
+    </div>
+    <div class="controls">
+      <div class="toggles" id="toggles">
+        <button data-layer="terrain" class="tog on" title="Terrain colors">Terrain</button>
+        <button data-layer="provinces" class="tog on" title="Province borders">Provinces</button>
+        <button data-layer="cities" class="tog on" title="City markers">Cities</button>
+        <button data-layer="labels" class="tog on" title="Country labels">Labels</button>
+      </div>
+      <div class="zoomers">
+        <button id="zoomOut" aria-label="Zoom out">−</button>
+        <button id="zoomIn" aria-label="Zoom in">+</button>
+        <button id="zoomReset" aria-label="Reset view">⟳</button>
+        <button id="legendBtn" aria-label="Terrain legend">Legend</button>
+      </div>
+    </div>
+  </header>
+
+  <aside id="legend" class="panel">
+    <div class="panel-head"><span>Terrain Legend</span><button class="close" data-close="legend" aria-label="Close legend">×</button></div>
+    <div class="legend-cols"><span></span><span>Move</span><span>Defense</span></div>
+    <ul id="legendList"></ul>
+    <p class="legend-note">Move = movement speed multiplier. Defense = combat defense multiplier. Ocean values apply to naval movement.</p>
+  </aside>
+
+  <section id="inspector" class="panel hidden" aria-live="polite">
+    <div class="panel-head"><span id="inspKind">Province</span><button class="close" data-close="inspector" aria-label="Close">×</button></div>
+    <h2 id="inspName">—</h2>
+    <div id="inspCountry" class="muted"></div>
+    <div class="terrain-row"><span id="inspSwatch" class="swatch"></span><span id="inspTerrain">—</span></div>
+    <div class="stats">
+      <div class="stat"><span class="stat-label">Movement</span><span class="stat-val" id="inspMove">—</span></div>
+      <div class="stat"><span class="stat-label">Defense</span><span class="stat-val" id="inspDef">—</span></div>
+    </div>
+    <div class="near"><span class="stat-label">Nearby major cities</span><div id="inspNear">—</div></div>
+  </section>
+
+  <div id="hint">Drag to pan · Pinch or scroll to zoom · Tap a province or sea zone to inspect</div>
+  <div id="loading"><div class="spinner"></div><div>Loading world map…</div></div>
+  <div id="coords"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
