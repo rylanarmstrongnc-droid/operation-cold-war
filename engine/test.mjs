@@ -998,3 +998,79 @@ test('P2: combat preview reports transit mode + ETA (Sea Transport across oceans
   assert.ok(e2.getMarket().prices.fuel > 0);
   assert.equal(e2.state.nations.DEU.doctrine, 'european');
 });
+
+// ---------------- Pass 3 regression tests ----------------
+import { formatBuildingName as p3FormatBuildingName, pluralize as p3Pluralize } from './index.js';
+import { formatBuildingName as p3FmtDirect, getUnitDisplayMeta as p3Meta, pluralize as p3Plural } from './platforms.js';
+
+test('P3: formatBuildingName turns raw building keys into human-readable names', () => {
+  assert.equal(p3FormatBuildingName('armsIndustry'), 'Arms Industry');
+  assert.equal(p3FmtDirect('armsIndustry'), 'Arms Industry');
+  assert.equal(p3FormatBuildingName('armyBase'), 'Army Base');
+  assert.equal(p3FormatBuildingName('navalBase'), 'Naval Base');
+  assert.equal(p3FormatBuildingName('airbase'), 'Airbase');
+  assert.equal(p3FormatBuildingName('secretWeaponsLab'), 'Secret Weapons Lab');
+  assert.equal(p3FormatBuildingName('recruitingOffice'), 'Recruiting Office');
+  assert.equal(p3FormatBuildingName('rareMaterials'), 'Rare Materials');
+  assert.equal(p3Pluralize(1, 'active agent'), '1 active agent');
+  assert.equal(p3Plural(2, 'active agent'), '2 active agents');
+});
+
+test('P3: new flagship doctrine portraits wired (Su-34, Tu-160, H-6K, Rafale, Msta-S, PzH 2000)', () => {
+  const dir = path.resolve(__dirname, '../assets/units');
+  const cases = [
+    ['strike_fighter', 'RUS', 'su34_fullback.webp'],
+    ['heavy_bomber', 'RUS', 'tu160_blackjack.webp'],
+    ['mobile_artillery', 'RUS', 'msta_spg.webp'],
+    ['heavy_bomber', 'CHN', 'h6k_bomber.webp'],
+    ['strike_fighter', 'FRA', 'rafale_strike.webp'],
+    ['mobile_artillery', 'DEU', 'pzh2000_spg.webp'],
+    ['air_superiority_fighter', 'CHN', 'j10_vigorous.webp'],
+    ['stealth_fighter', 'CHN', 'j20_mighty_dragon.webp'],
+    ['main_battle_tank', 'CHN', 'type99a_tank.webp'],
+    ['air_superiority_fighter', 'FRA', 'eurofighter_typhoon.webp'],
+    ['main_battle_tank', 'DEU', 'leopard_2a8.webp'],
+  ];
+  for (const [type, iso, file] of cases) {
+    const m = p3Meta(type, iso);
+    assert.equal(m.portrait, file, type + ' ' + iso);
+    assert.ok(fs.existsSync(path.join(dir, file)), 'missing asset ' + file);
+  }
+  assert.equal(p3Meta('mobile_artillery', 'RUS').displayName, '2S19 Msta-S');
+  assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.webp')).length, 36);
+});
+
+test('P3: Washington, D.C. terrain is not mountains; names have no double spaces', () => {
+  const e = makeEngine();
+  const dc = Object.values(e.state.cities).find((c) => c.nationId === 'USA' && c.isCapital);
+  assert.equal(dc.name, 'Washington, D.C.');
+  assert.notEqual(e.state.provinces[dc.provinceId].terrain, 'mountains');
+  assert.equal(mapData.provinces.provinces.find((p) => p.id === dc.provinceId).t, e.state.provinces[dc.provinceId].terrain);
+  for (const p of Object.values(e.state.provinces)) assert.ok(!/  /.test(p.name), p.name);
+  for (const c of Object.values(e.state.cities)) assert.ok(!/  /.test(c.name), c.name);
+  // Old saves carrying the stale 'mountains' tag are corrected on load
+  const snap = JSON.parse(e.serialize());
+  snap.state.provinces[dc.provinceId].terrain = 'mountains';
+  const e2 = makeEngine();
+  e2.deserialize(snap);
+  assert.notEqual(e2.state.provinces[dc.provinceId].terrain, 'mountains');
+});
+
+test('P3: locked stealth_fighter metadata exposed for Mobilization preview on Day 1', () => {
+  const e = makeEngine();
+  const tree = e.getResearchTree('USA');
+  const tpl = e.getUnitCatalog().stealth_fighter;
+  assert.ok(tpl.requiresResearch);
+  assert.ok(!tree.unlocked.includes(tpl.requiresResearch), 'stealth locked on Day 1');
+  const info = e.getMobilizationInfo('USA', 'stealth_fighter');
+  assert.equal(info.meta.displayName, 'F-22 Raptor');
+  assert.equal(info.meta.portrait, 'f22_raptor.webp');
+  assert.equal(info.meta.stealth, true);
+  assert.ok(info.meta.surpriseBonusPct >= 50);
+  assert.ok(info.cost.money > 0 && info.hours > 0);
+  assert.ok(tree.tree[tpl.requiresResearch].category === 'air');
+  const f16 = e.getMobilizationInfo('USA', 'air_superiority_fighter');
+  assert.equal(f16.meta.cardTitle, 'F-16 Falcon');
+  assert.equal(info.meta.cardTitle, 'F-22 Raptor');
+  assert.equal(e.getUnitDisplayMeta('motorized_infantry', 'USA').cardTitle, 'Motorized Inf.');
+});

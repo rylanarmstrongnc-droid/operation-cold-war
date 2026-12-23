@@ -30,6 +30,47 @@ export function fmtNum(v) {
   return String(Math.round(n));
 }
 
+export function plural(n, singular, pluralForm) {
+  const c = Number(n) || 0;
+  return c + ' ' + (Math.abs(c) === 1 ? singular : (pluralForm || singular + 's'));
+}
+
+const BUILDING_LABELS = {
+  airbase: 'Airbase', armyBase: 'Army Base', navalBase: 'Naval Base', armsIndustry: 'Arms Industry',
+  recruitingOffice: 'Recruiting Office', bunkers: 'Bunkers', bunker: 'Bunker', secretWeaponsLab: 'Secret Weapons Lab',
+  militaryHighway: 'Military Highway', port: 'Port', radarStation: 'Radar Station',
+};
+export function formatBuildingName(id) {
+  if (id == null || id === '') return 'Building';
+  const key = String(id);
+  if (BUILDING_LABELS[key]) return BUILDING_LABELS[key];
+  const words = key.replace(/[_-]+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim().split(/\s+/);
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') || 'Building';
+}
+
+const SHORT_NATIONS = {
+  USA: 'USA', GBR: 'UK', RUS: 'Russia', CHN: 'China', KOR: 'South Korea', PRK: 'North Korea', ARE: 'UAE',
+  COD: 'DR Congo', CAF: 'CAR', BIH: 'Bosnia',
+};
+export function shortNation(id, name) {
+  if (SHORT_NATIONS[id]) return SHORT_NATIONS[id];
+  const n = name || id || '';
+  return n.length > 16 ? (id || n) : n;
+}
+
+function cardTitleOf(m, fallback) {
+  if (m && m.cardTitle) return m.cardTitle;
+  return (m && m.displayName) || fallback || '';
+}
+function terrainLabel(t) {
+  const k = t || 'plains';
+  return k.charAt(0).toUpperCase() + k.slice(1).replace(/_/g, ' ');
+}
+
+function hpPill(u) {
+  return 'Lv.' + (u.level || 1) + ' · ' + Math.round(u.hp) + ' HP';
+}
+
 export function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -184,8 +225,8 @@ export function renderInspectorSheet(ctx) {
         '<div class="msg-head"><div class="row-title">Strike Preview · ' + escHtml(mp.targetName) + '</div>' +
         '<span class="verdict-pill ' + (mp.intercepted === false ? 'favorable' : '') + '">' + (mp.inRange ? 'In Range' : 'Out of Range') + '</span></div>' +
         '<div class="stat-grid" style="margin-top:8px">' +
-          '<div class="stat-tile"><div class="stat-k">SAM Interception</div><div class="stat-v">' + mp.interceptionPct + '%</div><div class="stat-sub">' + mp.samCount + ' SAM batteries nearby</div></div>' +
-          '<div class="stat-tile"><div class="stat-k">Expected Damage</div><div class="stat-v">' + mp.expectedDamage + '</div><div class="stat-sub">' + mp.unitsAtTarget + ' enemy units · ' + escHtml(mp.cityName || 'no city') + '</div></div>' +
+          '<div class="stat-tile"><div class="stat-k">SAM Interception</div><div class="stat-v">' + mp.interceptionPct + '%</div><div class="stat-sub">' + plural(mp.samCount, 'SAM battery', 'SAM batteries') + ' nearby</div></div>' +
+          '<div class="stat-tile"><div class="stat-k">Expected Damage</div><div class="stat-v">' + mp.expectedDamage + '</div><div class="stat-sub">' + plural(mp.unitsAtTarget, 'enemy unit') + ' · ' + escHtml(mp.cityName || 'no city') + '</div></div>' +
         '</div>' +
         '<div class="pill-row"><span class="tag-pill blue">Missile Flight · ' + mp.etaHours + 'h</span><span class="tag-pill">' + fmtCost(mp.cost) + '</span>' +
         (!mp.hostile ? '<span class="tag-pill red">Target is friendly</span>' : '') + '</div>' +
@@ -206,7 +247,7 @@ export function renderInspectorSheet(ctx) {
           '</div>' +
           '<div class="stat-grid" style="margin-top:8px">' +
             '<div class="stat-tile"><div class="stat-k">Your Attack Power</div><div class="stat-v">' + cp.attackerPower + '</div><div class="stat-sub">Est. loss ~' + cp.estimatedAttackerLossPct + '%</div></div>' +
-            '<div class="stat-tile"><div class="stat-k">Defender Power</div><div class="stat-v">' + cp.defenderPower + '</div><div class="stat-sub">' + cp.defenderCount + ' units · Def ×' + cp.defenseMultiplier + '</div></div>' +
+            '<div class="stat-tile"><div class="stat-k">Defender Power</div><div class="stat-v">' + cp.defenderPower + '</div><div class="stat-sub">' + plural(cp.defenderCount, 'unit') + ' · Def ×' + cp.defenseMultiplier + '</div></div>' +
           '</div>' +
           '<div class="pill-row">' +
             '<span class="tag-pill">Terrain: ' + escHtml(cp.modifiers.terrain) + ' (×' + cp.modifiers.terrainDefense + ')</span>' +
@@ -233,10 +274,10 @@ export function renderInspectorSheet(ctx) {
       return '<div class="unit-card' + selected + '" data-pick-unit="' + escHtml(u.id) + '">' +
         '<div class="unit-art-wrap">' +
           artFor(engine, u) +
-          '<span class="unit-card-badge">' + Math.round(u.hp) + ' HP · Lv.' + (u.level || 1) + '</span>' +
+          '<span class="unit-card-badge">' + hpPill(u) + '</span>' +
         '</div>' +
         '<div class="unit-card-body">' +
-          '<div class="unit-card-name">' + escHtml((metaOf(engine, u) || {}).displayName || u.name) + '</div>' +
+          '<div class="unit-card-name">' + escHtml(cardTitleOf(metaOf(engine, u), u.name)) + '</div>' +
           '<div class="unit-card-meta">' + escHtml((metaOf(engine, u) || {}).servicedLabel || '') + '</div>' +
           '<div class="unit-card-meta">' + (uEta > 0 ? 'Moving · ' + fmtEta(uEta) : escHtml(u.status)) + ((metaOf(engine, u) || {}).stealth ? ' · <span class="stealth-tag">STEALTH</span>' : '') + '</div>' +
           '<div class="hp-bar"><div class="hp-fill ' + hpClass(u.hp, u.maxHp) + '" style="width:' + pct + '%"></div></div>' +
@@ -323,7 +364,7 @@ export function renderInspectorSheet(ctx) {
       if (!mp) return;
       const res = engine.launchMissileStrike(state.playerNationId, mp.launcherId, mp.targetProvinceId);
       if (res.ok) {
-        state.missilePreview = { ...mp, resultText: res.intercepted ? 'Intercepted by enemy air defenses (' + res.interceptionPct + '% chance).' : 'Strike hit: ' + res.damage + ' damage, ' + res.unitsHit.length + ' units hit' + (res.buildingDamaged ? ', ' + res.buildingDamaged + ' damaged' : '') + '.' };
+        state.missilePreview = { ...mp, resultText: res.intercepted ? 'Intercepted by enemy air defenses (' + res.interceptionPct + '% chance).' : 'Strike hit: ' + res.damage + ' damage, ' + plural(res.unitsHit.length, 'unit') + ' hit' + (res.buildingDamaged ? ', ' + formatBuildingName(res.buildingDamaged) + ' damaged' : '') + '.' };
         ctx.showToast(res.intercepted ? 'Strike intercepted!' : 'Strike hit ' + mp.targetName);
       } else {
         ctx.showToast(res.error || 'Strike failed', true);
@@ -345,12 +386,12 @@ export function renderInspectorSheet(ctx) {
     sheetBackBtn.classList.add('hidden');
     const seaUnits = (overlay.units || []).filter((u) => u.locationId === sel.obj.id && u.hp > 0);
     sheetBody.innerHTML =
-      '<div class="pill-row"><span class="tag-pill blue">Naval Corridor</span><span class="tag-pill">' + seaUnits.length + ' fleet units</span></div>' +
+      '<div class="pill-row"><span class="tag-pill blue">Naval Corridor</span><span class="tag-pill">' + plural(seaUnits.length, 'fleet unit') + '</span></div>' +
       (seaUnits.length
         ? '<div class="unit-strip">' + seaUnits.map((u) =>
             '<div class="unit-card" data-open-stack="' + escHtml(u.locationId + '|' + u.ownerId) + '">' +
-              '<div class="unit-art-wrap">' + artFor(engine, u) + '<span class="unit-card-badge">' + escHtml(u.ownerId) + '</span></div>' +
-              '<div class="unit-card-body"><div class="unit-card-name">' + escHtml(u.name) + '</div><div class="unit-card-meta">' + Math.round(u.hp) + ' HP</div></div>' +
+              '<div class="unit-art-wrap">' + artFor(engine, u) + '<span class="unit-card-badge">' + hpPill(u) + '</span></div>' +
+              '<div class="unit-card-body"><div class="unit-card-name">' + escHtml(cardTitleOf(metaOf(engine, u), u.name)) + '</div><div class="unit-card-meta">' + escHtml(u.ownerId) + ' · ' + Math.round(u.hp) + ' HP</div></div>' +
             '</div>'
           ).join('') + '</div>'
         : '<div class="row-sub">Open water. Move naval vessels or embarked divisions through this sea zone.</div>');
@@ -389,7 +430,7 @@ export function renderInspectorSheet(ctx) {
         '<div class="stat-tile"><div class="stat-k">2026 Power Index</div><div class="stat-v">' + fmtNum(powerIdx) + '</div><div class="stat-sub">Air ' + fmtNum(b.combatAircraft || 0) + ' · Armor ' + fmtNum(b.armorCount || 0) + '</div></div>' +
         '<div class="stat-tile"><div class="stat-k">2026 GDP</div><div class="stat-v">$' + fmtNum(gdpB) + 'B</div><div class="stat-sub">Defense $' + fmtNum(b.defenseBudgetBillions || 0) + 'B</div></div>' +
         '<div class="stat-tile"><div class="stat-k">Active Personnel</div><div class="stat-v">' + fmtNum(b.activePersonnel || 0) + '</div><div class="stat-sub">' + (view?.units?.length || 0) + ' deployed divisions</div></div>' +
-        '<div class="stat-tile"><div class="stat-k">Cities &amp; Territory</div><div class="stat-v">' + (view?.cities?.length || 0) + ' cities</div><div class="stat-sub">' + (view?.provinces?.length || 0) + ' provinces</div></div>' +
+        '<div class="stat-tile"><div class="stat-k">Cities &amp; Territory</div><div class="stat-v">' + plural(view?.cities?.length || 0, 'city', 'cities') + '</div><div class="stat-sub">' + plural(view?.provinces?.length || 0, 'province') + '</div></div>' +
       '</div>' +
       '<div class="btn-row">' +
         (capital ? '<button class="btn primary flex1" id="inspectCapBtn">Inspect ' + escHtml(capital.name) + '</button>' : '') +
@@ -433,7 +474,7 @@ export function renderInspectorSheet(ctx) {
   const localUnits = (overlay.units || []).filter((u) => u.locationId === provId && u.hp > 0);
 
   sheetTitle.textContent = city ? city.name : (prov?.name || sel.obj.n);
-  sheetSub.textContent = (engine.state.nations[ownerId]?.name || ownerId) + ' · ' + (prov?.terrain || 'plains').toUpperCase() + ' · Morale ' + Math.round(prov?.morale ?? 75) + '%';
+  sheetSub.textContent = shortNation(ownerId, engine.state.nations[ownerId]?.name) + (city ? '' : ' · ' + terrainLabel(prov?.terrain)) + (city ? (city.isCapital ? ' · Capital' : ' · City') : '') + ' · Morale ' + Math.round(prov?.morale ?? 75) + '%';
   sheetBackBtn.classList.remove('hidden');
   const backLbl = document.getElementById('sheetBackLbl');
   if (backLbl) backLbl.textContent = ownerId;
@@ -444,11 +485,11 @@ export function renderInspectorSheet(ctx) {
     return '<div class="unit-card" data-open-stack="' + escHtml(u.locationId + '|' + u.ownerId) + '" data-unit-id="' + escHtml(u.id) + '">' +
       '<div class="unit-art-wrap">' +
         artFor(engine, u) +
-        '<span class="unit-card-badge">' + escHtml(u.ownerId) + ' · ' + Math.round(u.hp) + '</span>' +
+        '<span class="unit-card-badge">' + hpPill(u) + '</span>' +
       '</div>' +
       '<div class="unit-card-body">' +
-        '<div class="unit-card-name">' + escHtml((metaOf(engine, u) || {}).displayName || u.name) + '</div>' +
-        '<div class="unit-card-meta">' + escHtml(u.status) + '</div>' +
+        '<div class="unit-card-name">' + escHtml(cardTitleOf(metaOf(engine, u), u.name)) + '</div>' +
+        '<div class="unit-card-meta">' + escHtml(u.ownerId) + ' · ' + escHtml(u.status) + '</div>' +
         '<div class="hp-bar"><div class="hp-fill ' + hpClass(u.hp, u.maxHp) + '" style="width:' + pct + '%"></div></div>' +
       '</div>' +
     '</div>';
@@ -465,7 +506,7 @@ export function renderInspectorSheet(ctx) {
     for (const j of bQueue) {
       const pct = Math.min(99, Math.max(5, Math.round(((j.totalHours - j.hoursRemaining) / Math.max(1, j.totalHours)) * 100)));
       queuesHtml +=
-        '<div class="msg-card"><div class="prog-meta"><span>Upgrading ' + escHtml(j.buildingType) + ' → L' + j.targetLevel + '</span><span>' + fmtEta(j.hoursRemaining) + '</span></div>' +
+        '<div class="msg-card"><div class="prog-meta"><span>Upgrading ' + escHtml(formatBuildingName(j.buildingType)) + ' → L' + j.targetLevel + '</span><span>' + fmtEta(j.hoursRemaining) + '</span></div>' +
         '<div class="prog-track"><div class="prog-fill gold" style="width:' + pct + '%"></div></div></div>';
     }
     for (const j of pQueue) {
@@ -519,23 +560,43 @@ export function renderInspectorSheet(ctx) {
     if (isOwner && city.mobilized && (!city.isOccupied || city.isAnnexed)) {
       const rTree = engine.getResearchTree(state.playerNationId);
       const catalog = engine.getUnitCatalog();
-      const buildable = Object.entries(catalog)
-        .filter(([type, tpl]) => type !== 'insurgent_militia' && (!tpl.requiresResearch || rTree.unlocked.includes(tpl.requiresResearch)));
-      mobilizeHtml =
-        '<div class="sec-title">Mobilize Units</div>' +
-        doctrinePill(engine, state.playerNationId) +
-        '<div class="unit-strip">' +
-        buildable.map(([type, tpl]) => {
+      const entries = Object.entries(catalog).filter(([type]) => type !== 'insurgent_militia');
+      const isUnlocked = (tpl) => !tpl.requiresResearch || rTree.unlocked.includes(tpl.requiresResearch);
+      const buildable = entries.filter(([, tpl]) => isUnlocked(tpl));
+      const locked = entries.filter(([, tpl]) => !isUnlocked(tpl));
+      const mobCard = ([type, tpl]) => {
           const info = engine.getMobilizationInfo(state.playerNationId, type);
           const m = info.meta;
           return '<div class="unit-card" data-mob-unit="' + escHtml(type) + '">' +
             '<div class="unit-art-wrap">' + artFor(engine, type, state.playerNationId) + '<span class="unit-card-badge">' + info.hours + 'h</span></div>' +
-            '<div class="unit-card-body"><div class="unit-card-name">' + escHtml(m.displayName) + '</div>' +
-            '<div class="unit-card-meta">' + m.unitsPerSquadron + ' ' + (tpl.domain === 'air' ? m.shortModel + 's' : 'per unit') + ' · ' + escHtml(m.tierRole) + (m.stealth ? ' · <span class="stealth-tag">STEALTH +' + m.surpriseBonusPct + '%</span>' : '') + '</div>' +
+            '<div class="unit-card-body"><div class="unit-card-name">' + escHtml(cardTitleOf(m, tpl.name)) + '</div>' +
+            '<div class="unit-card-meta">' + m.unitsPerSquadron + ' ' + (tpl.domain === 'air' ? escHtml(m.shortModel) + 's' : 'per unit') + ' · ' + escHtml(m.tierRole) + (m.stealth ? ' · <span class="stealth-tag">STEALTH +' + m.surpriseBonusPct + '%</span>' : '') + '</div>' +
             '<div class="unit-card-meta">' + fmtCost(info.cost) + '</div></div>' +
           '</div>';
-        }).join('') +
+      };
+      const lockedRows = locked.map(([type, tpl]) => {
+        const info = engine.getMobilizationInfo(state.playerNationId, type);
+        const m = info.meta;
+        const tech = rTree.tree[tpl.requiresResearch];
+        const why = tech ? tech.name : 'research';
+        const dayLock = tech && (tech.minDay || 1) > engine.clock.getDay() ? ' · from Day ' + tech.minDay : '';
+        return '<div class="locked-row">' +
+          '<div class="locked-thumb">' + artFor(engine, type, state.playerNationId) + '<span class="lock-ico" aria-hidden="true">🔒</span></div>' +
+          '<div class="locked-main"><div class="row-title">' + escHtml(cardTitleOf(m, tpl.name)) + ' <span class="tag-pill ' + (m.stealth ? 'surprise' : '') + '">' + escHtml(m.tierRole) + '</span></div>' +
+          '<div class="row-sub">' + m.unitsPerSquadron + (tpl.domain === 'air' ? ' ' + m.shortModel + 's' : ' per unit') + ' · ' + info.hours + 'h · ' + fmtCost(info.cost) + '</div>' +
+          '<div class="row-sub">' + (m.stealth ? '<span class="stealth-tag">STEALTH +' + m.surpriseBonusPct + '% Surprise</span> · ' : '') + 'Requires ' + escHtml(why) + dayLock + '</div></div>' +
+          '<button class="btn gold locked-btn" data-unlock-tech="' + escHtml(tpl.requiresResearch) + '" data-unlock-cat="' + escHtml(tech?.category || 'air') + '">Unlock in Tech</button>' +
         '</div>';
+      }).join('');
+      mobilizeHtml =
+        '<div class="sec-title">Mobilize Units</div>' +
+        doctrinePill(engine, state.playerNationId) +
+        '<div class="unit-strip">' +
+        buildable.map(mobCard).join('') +
+        '</div>' +
+        (locked.length
+          ? '<details class="locked-units"' + (state.lockedUnitsOpen === false ? '' : ' open') + '><summary>Locked · ' + plural(locked.length, 'high-tier unit') + ' available through Tech</summary>' + lockedRows + '</details>'
+          : '');
     }
 
     cityHtml =
@@ -564,7 +625,7 @@ export function renderInspectorSheet(ctx) {
     '<div class="pill-row">' +
       '<span class="tag-pill">Terrain: ' + escHtml(prov?.terrain || 'plains') + '</span>' +
       (prov?.hasHighway ? '<span class="tag-pill gold">Military Highway +50%</span>' : '') +
-      '<span class="tag-pill">' + localUnits.length + ' unit' + (localUnits.length === 1 ? '' : 's') + '</span>' +
+      '<span class="tag-pill">' + plural(localUnits.length, 'unit') + '</span>' +
     '</div>' +
     (localUnits.length ? '<div class="sec-title">Stationed Forces</div><div class="unit-strip">' + stackCards + '</div>' : '') +
     hwyBtn +
@@ -585,17 +646,31 @@ export function renderInspectorSheet(ctx) {
   sheetBody.querySelectorAll('[data-upg-fac]').forEach((b) => {
     b.addEventListener('click', () => {
       const res = engine.upgradeBuilding(state.playerNationId, city.id, b.dataset.upgFac);
-      ctx.showToast(res.ok ? 'Upgrading ' + b.dataset.upgFac + ' in ' + city.name : (res.error || 'Upgrade failed'), !res.ok);
+      ctx.showToast(res.ok ? 'Upgrading ' + formatBuildingName(b.dataset.upgFac) + ' in ' + city.name : (res.error || 'Upgrade failed'), !res.ok);
       ctx.refreshAll(); ctx.saveGame();
     });
   });
   sheetBody.querySelectorAll('[data-mob-unit]').forEach((card) => {
     card.addEventListener('click', () => {
       const res = engine.queueUnit(state.playerNationId, city.id, card.dataset.mobUnit);
-      ctx.showToast(res.ok ? 'Queued ' + card.dataset.mobUnit.replace(/_/g, ' ') : (res.error || 'Cannot mobilize'), !res.ok);
+      const qm = metaOf(engine, card.dataset.mobUnit, state.playerNationId);
+      ctx.showToast(res.ok ? 'Queued ' + ((qm && qm.displayName) || card.dataset.mobUnit.replace(/_/g, ' ')) : (res.error || 'Cannot mobilize'), !res.ok);
       ctx.refreshAll(); ctx.saveGame();
     });
   });
+  sheetBody.querySelectorAll('[data-unlock-tech]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.researchCat = b.dataset.unlockCat || 'air';
+      if (ctx.openSheet) ctx.openSheet('research'); else { state.activeTab = 'research'; ctx.renderActiveSheet(); }
+      setTimeout(() => {
+        const btn = document.querySelector('[data-start-res="' + b.dataset.unlockTech + '"]');
+        const row = btn ? btn.closest('.row-card') : document.querySelector('.row-card');
+        if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('flash-row'); setTimeout(() => row.classList.remove('flash-row'), 2200); }
+      }, 80);
+    });
+  });
+  sheetBody.querySelector('.locked-units')?.addEventListener('toggle', (e) => { state.lockedUnitsOpen = e.target.open; });
   sheetBody.querySelector('#startAnnexBtn')?.addEventListener('click', () => {
     const res = engine.startCityAnnexation(state.playerNationId, city.id);
     ctx.showToast(res.ok ? '10-day annexation started for ' + city.name : (res.error || 'Failed'), !res.ok);
@@ -645,11 +720,32 @@ function cityEconomyHtml(engine, cityId) {
     '</div>';
 }
 
+const AIR_LINEUP = ['air_superiority_fighter', 'stealth_fighter', 'strike_fighter', 'heavy_bomber'];
+function airLineupHtml(engine, state, myUnits) {
+  const me = state.playerNationId;
+  const rTree = engine.getResearchTree(me);
+  const catalog = engine.getUnitCatalog();
+  return '<div class="sec-title">Air Wings · Doctrine Lineup</div><div class="unit-strip air-lineup">' + AIR_LINEUP.map((type) => {
+    const tpl = catalog[type] || {};
+    const m = metaOf(engine, type, me) || {};
+    const owned = myUnits.filter((u) => u.type === type);
+    const locked = tpl.requiresResearch && !rTree.unlocked.includes(tpl.requiresResearch);
+    const lvl = owned.length ? Math.max(...owned.map((u) => u.level || 1)) : (m.level || 1);
+    const badge = owned.length ? 'Lv.' + lvl + ' · ' + Math.round(owned[0].hp) + ' HP' : (locked ? 'Locked' : 'Not fielded');
+    return '<div class="unit-card' + (locked && !owned.length ? ' locked' : '') + '"' + (owned.length ? ' data-open-stack="' + escHtml(owned[0].locationId + '|' + me) + '" data-unit-id="' + escHtml(owned[0].id) + '"' : '') + '>' +
+      '<div class="unit-art-wrap">' + artFor(engine, type, me) + '<span class="unit-card-badge">' + badge + '</span></div>' +
+      '<div class="unit-card-body"><div class="unit-card-name">' + escHtml(cardTitleOf(m, tpl.name)) + '</div>' +
+      '<div class="unit-card-meta">' + escHtml(m.tierRole || '') + (m.stealth ? ' · <span class="stealth-tag">STEALTH +' + m.surpriseBonusPct + '%</span>' : '') + '</div>' +
+      '<div class="unit-card-meta">' + (owned.length ? plural(owned.length, 'wing') + ' in service' : locked ? 'Unlock in Tech' : 'Buildable now') + '</div></div>' +
+    '</div>';
+  }).join('') + '</div>';
+}
+
 export function renderForcesSheet(ctx) {
   const { engine, state, overlay, provById, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
   const myUnits = (overlay.units || []).filter((u) => u.ownerId === state.playerNationId && u.hp > 0);
   sheetTitle.textContent = 'Military Forces';
-  sheetSub.textContent = myUnits.length + ' active units under ' + state.playerNationId + ' command';
+  sheetSub.textContent = plural(myUnits.length, 'active unit') + ' under ' + state.playerNationId + ' command';
   sheetBackBtn.classList.add('hidden');
 
   const domains = ['all', 'land', 'air', 'naval', 'missile'];
@@ -659,6 +755,7 @@ export function renderForcesSheet(ctx) {
     '<div class="chip-bar">' +
       domains.map((d) => '<button class="chip-btn' + (state.forcesFilter === d ? ' active' : '') + '" data-ff="' + d + '">' + d.charAt(0).toUpperCase() + d.slice(1) + '</button>').join('') +
     '</div>' +
+    (state.forcesFilter === 'air' ? airLineupHtml(engine, state, myUnits) : '') +
     (filtered.length === 0
       ? '<div class="row-sub">No units in this branch yet.</div>'
       : filtered.map((u) => {
@@ -793,7 +890,7 @@ function renderMarketSubTab(ctx) {
   const amt = state.marketAmt || 500;
   sheetTitle.textContent = 'Global Resource Market';
   const wp = mk.warPressure;
-  sheetSub.textContent = wp.totalWars + ' active wars · ' + wp.middleEastWars + ' Middle East/Hormuz · Fee ' + mk.feePct + '%';
+  sheetSub.textContent = plural(wp.totalWars, 'active war') + ' · ' + wp.middleEastWars + ' Middle East/Hormuz · Fee ' + mk.feePct + '%';
   sheetBackBtn.classList.add('hidden');
   const price = mk.prices[sel];
   const base = mk.basePrices[sel];
@@ -817,7 +914,7 @@ function renderMarketSubTab(ctx) {
       '<div class="msg-head"><div class="row-title">' + escHtml(RES_LABEL[sel]) + ' · $' + price.toFixed(2) + '</div>' +
       '<span class="tag-pill ' + (chg > 5 ? 'red' : 'blue') + '">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '% vs baseline</span></div>' +
       sparkline(mk.history[sel]) +
-      '<div class="row-sub">Price history (last ' + mk.history[sel].length + ' samples). Wars push fuel, electronics & rare materials up.</div>' +
+      '<div class="row-sub">Price history (last ' + plural(mk.history[sel].length, 'sample') + '). Wars push fuel, electronics & rare materials up.</div>' +
       '<div class="trade-amt-row"><span class="row-sub">Amount</span>' + [100, 500, 1000, 2500].map((a) => '<button class="chip-btn' + (a === amt ? ' active' : '') + '" data-mamt="' + a + '">' + fmtNum(a) + '</button>').join('') + '</div>' +
       '<div class="btn-row">' +
         '<button class="btn primary flex1" id="mBuyBtn">Buy ' + fmtNum(amt) + ' · $' + fmtNum(Math.ceil(price * amt * (1 + mk.feePct / 100))) + '</button>' +
@@ -870,7 +967,7 @@ function renderIntelSubTab(ctx) {
   const agents = engine.getAgents(me);
   const active = agents.filter((a) => a.active);
   sheetTitle.textContent = 'Intelligence & Agents';
-  sheetSub.textContent = active.length + ' active agents · daily Money upkeep';
+  sheetSub.textContent = plural(active.length, 'active agent') + ' · daily Money upkeep';
   sheetBackBtn.classList.add('hidden');
   const targets = Object.values(engine.state.nations).filter((n) => n.id !== me)
     .sort((a, b) => { const wa = engine.getRelation(me, a.id) === 'war' ? 0 : 1, wb = engine.getRelation(me, b.id) === 'war' ? 0 : 1; return wa - wb || a.name.localeCompare(b.name); });
@@ -883,9 +980,9 @@ function renderIntelSubTab(ctx) {
       '<div class="intel-types">' + Object.values(types).map((t) => '<button class="intel-card' + (t.id === type ? ' selected' : '') + '" data-itype="' + t.id + '"><div class="row-title">' + escHtml(t.name) + '</div><div class="row-sub">' + escHtml(t.desc) + '</div><div class="row-sub">$' + t.upkeep + '/day · deploy $' + (t.upkeep * 3) + '</div></button>').join('') + '</div>' +
       '<div class="btn-row"><button class="btn primary flex1" id="deployAgentBtn">Deploy ' + escHtml(types[type].name) + ' to ' + escHtml(target) + '</button></div>' +
     '</div>' +
-    '<div class="sec-title">Agent Network</div>' +
+    '<div class="sec-title sec-split"><span>Active Agents · ' + plural(active.length, 'agent') + '</span><span class="sec-right">Daily upkeep $' + fmtNum(active.reduce((t, a) => t + ((types[a.type] && types[a.type].upkeep) || 0), 0)) + '</span></div>' +
     (agents.length ? agents.slice().reverse().map((a) => '<div class="row-card"><div class="row-main"><div class="row-title">' + escHtml(types[a.type].name) + ' · ' + escHtml(engine.state.nations[a.targetId]?.name || a.targetId) + '</div>' +
-      '<div class="row-sub">' + (a.active ? 'Active' : 'Inactive (' + escHtml(a.endedReason || 'recalled') + ')') + ' · since Day ' + a.deployedDay + ' · ' + a.ops + ' ops · ' + a.successes + ' successes</div></div>' +
+      '<div class="row-sub">' + (a.active ? 'Active' : 'Inactive (' + escHtml(a.endedReason || 'recalled') + ')') + ' · since Day ' + a.deployedDay + ' · ' + plural(a.ops, 'op') + ' · ' + plural(a.successes, 'success', 'successes') + '</div></div>' +
       (a.active ? '<div class="row-actions"><button class="btn" data-recall="' + a.id + '">Recall</button></div>' : '') + '</div>').join('') : '<div class="row-sub">No agents deployed. Recon reveals fogged enemy stacks and destinations inside the target country.</div>');
   bindAlliesTabs(ctx);
   sheetBody.querySelector('#intelTargetSel')?.addEventListener('change', (e) => { state.intelTarget = e.target.value; ctx.renderActiveSheet(); });
@@ -917,7 +1014,7 @@ export function renderCoalitionSheet(ctx) {
     return '<div class="msg-card">' +
       '<div class="msg-head">' +
         '<div class="row-title">' + escHtml(c.shortName || c.name) + '</div>' +
-        (isMember ? '<span class="tag-pill ally">Member</span>' : '<span class="tag-pill">' + c.members.length + ' nations</span>') +
+        (isMember ? '<span class="tag-pill ally">Member</span>' : '<span class="tag-pill">' + plural(c.members.length, 'nation') + '</span>') +
       '</div>' +
       '<div class="row-sub">Leader: ' + escHtml(c.leaderId) + ' · Reserve Cash: ' + fmtNum(resMoney) + ' · 10% daily · 50% exit refund</div>' +
       '<div class="pill-row" style="margin-top:7px">' +
@@ -957,7 +1054,7 @@ export function renderCommsSheet(ctx) {
   const peaceOffers = engine.getPeaceOffers(state.playerNationId) || [];
 
   sheetTitle.textContent = 'Comms & World News';
-  sheetSub.textContent = news.length + ' bulletins · ' + msgs.length + ' dispatches';
+  sheetSub.textContent = plural(news.length, 'bulletin') + ' · ' + plural(msgs.length, 'dispatch', 'dispatches');
   sheetBackBtn.classList.add('hidden');
 
   const tabsHtml =
@@ -1071,7 +1168,7 @@ export function renderWarRoomSheet(ctx) {
   const escs = engine.getEscalations() || [];
 
   sheetTitle.textContent = 'War Room';
-  sheetSub.textContent = wars.length + ' Active Wars · Global Tension ' + Math.round(engine.state.globalTension || 45) + '%';
+  sheetSub.textContent = plural(wars.length, 'Active War') + ' · Global Tension ' + Math.round(engine.state.globalTension || 45) + '%';
   sheetBackBtn.classList.add('hidden');
 
   const warsHtml = wars.length

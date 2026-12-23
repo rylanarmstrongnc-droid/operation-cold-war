@@ -107,6 +107,10 @@ import {
   tickMissileArcs,
   getCityEconomyBreakdown,
   DOCTRINES,
+  formatBuildingName,
+  pluralize,
+  shortNationName,
+  cardTitleFor,
 } from './platforms.js';
 import { createUnitInstance } from './units_research.js';
 
@@ -687,6 +691,9 @@ export {
   getCoalitionBorderModifiers,
   getEffectiveUnitSpeed,
   getProvinceDefenseMultiplier,
+  formatBuildingName,
+  pluralize,
+  shortNationName,
   findPath,
   resolveCombat,
   areAtWar,

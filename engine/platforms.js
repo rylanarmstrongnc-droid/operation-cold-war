@@ -97,9 +97,9 @@ export const PLATFORMS = {
     unitsPerSquadron: 12,
     by: {
       western: P('F-35 Lightning II', 'F-35', 'f35_lightning.webp', 'Stealth Strike', { stealth: true, radarSig: 0.3, surpriseBonusPct: 35 }),
-      eastern_rus: P('Su-34 Fullback', 'Su-34', 'strike_fighter.webp', 'Strike'),
+      eastern_rus: P('Su-34 Fullback', 'Su-34', 'su34_fullback.webp', 'Strike'),
       eastern_chn: P('J-16 Hidden Dragon', 'J-16', 'strike_fighter.webp', 'Strike'),
-      european: P('Dassault Rafale', 'Rafale', 'strike_fighter.webp', 'Strike'),
+      european: P('Dassault Rafale', 'Rafale', 'rafale_strike.webp', 'Strike'),
     },
     upgrades: ['Baseline', 'Block 3F', 'Block 4', 'Block 4 TR-3'],
   },
@@ -107,8 +107,8 @@ export const PLATFORMS = {
     unitsPerSquadron: 4,
     by: {
       western: P('B-2 Spirit', 'B-2', 'b2_spirit.webp', 'Stealth Strategic', { stealth: true, radarSig: 0.2, surpriseBonusPct: 45 }),
-      eastern_rus: P('Tu-160 Blackjack', 'Tu-160', 'heavy_bomber.webp', 'Strategic'),
-      eastern_chn: P('H-6K Strategic Bomber', 'H-6K', 'heavy_bomber.webp', 'Strategic'),
+      eastern_rus: P('Tu-160 Blackjack', 'Tu-160', 'tu160_blackjack.webp', 'Strategic'),
+      eastern_chn: P('H-6K Strategic Bomber', 'H-6K', 'h6k_bomber.webp', 'Strategic'),
       european: P('European Strategic Bomber Wing', 'Strat. Bomber', 'heavy_bomber.webp', 'Strategic'),
     },
     upgrades: ['Block 20', 'Block 30', 'DMS-M', 'Radar Modernization'],
@@ -127,9 +127,9 @@ export const PLATFORMS = {
     unitsPerSquadron: 18,
     by: {
       western: P('M142 HIMARS', 'HIMARS', 'himars_mlrs.webp', 'Precision Fires'),
-      eastern_rus: P('BM-30 Smerch / Tornado-S', 'Tornado-S', 'mobile_artillery.webp', 'Rocket Fires'),
+      eastern_rus: P('2S19 Msta-S', 'Msta-S', 'msta_spg.webp', 'Self-Propelled Fires'),
       eastern_chn: P('PCL-191 MLRS', 'PCL-191', 'mobile_artillery.webp', 'Rocket Fires'),
-      european: P('PzH 2000', 'PzH 2000', 'mobile_artillery.webp', 'Precision Fires'),
+      european: P('PzH 2000', 'PzH 2000', 'pzh2000_spg.webp', 'Precision Fires'),
     },
     upgrades: ['Baseline', 'Guided Munitions', 'Extended Range', 'PrSM Integration'],
   },
@@ -148,6 +148,53 @@ const GENERIC_PORTRAITS = {
   insurgent_militia: 'insurgent_militia.webp',
 };
 const GENERIC_UPGRADES = ['Standard', 'Improved', 'Advanced', 'Elite'];
+
+// Concise card titles for tight ~110px mobile unit cards (no ellipsis on 390px iPhone).
+const CARD_TITLES = {
+  'F-16 Fighting Falcon': 'F-16 Falcon',
+  'F-22 Raptor': 'F-22 Raptor',
+  'F-35 Lightning II': 'F-35 Lightning',
+  'F-35A Lightning II (FCAS Block)': 'F-35A Lightning',
+  'B-2 Spirit': 'B-2 Spirit',
+  'MiG-29 Fulcrum': 'MiG-29 Fulcrum',
+  'J-10 Vigorous Dragon': 'J-10 Dragon',
+  'J-20 Mighty Dragon': 'J-20 Dragon',
+  'Eurofighter Typhoon': 'Eurofighter',
+  'Su-57 Felon': 'Su-57 Felon',
+  'Su-34 Fullback': 'Su-34 Fullback',
+  'J-16 Hidden Dragon': 'J-16 Dragon',
+  'Dassault Rafale': 'Rafale',
+  'Tu-160 Blackjack': 'Tu-160',
+  'H-6K Strategic Bomber': 'H-6K Bomber',
+  'European Strategic Bomber Wing': 'Strat. Bomber',
+  'M1A2 SEPv3 Abrams': 'M1A2 SEPv3',
+  'T-90M Proryv': 'T-90M Proryv',
+  'Type 99A': 'Type 99A',
+  'Leopard 2A8': 'Leopard 2A8',
+  'M142 HIMARS': 'M142 HIMARS',
+  '2S19 Msta-S': '2S19 Msta-S',
+  'PCL-191 MLRS': 'PCL-191 MLRS',
+  'PzH 2000': 'PzH 2000',
+  'Motorized Infantry Battalion': 'Motorized Inf.',
+  'Mechanized Infantry Brigade': 'Mechanized Inf.',
+  'Airborne Assault Battalion': 'Airborne Inf.',
+  'Armored Recon Squadron': 'Recon Squadron',
+  'Self-Propelled Artillery Battery': 'SP Artillery',
+  'Mobile SAM Battery': 'SAM Battery',
+  'Guided-Missile Corvette': 'Corvette',
+  'Aegis Guided-Missile Destroyer': 'Destroyer',
+  'Attack Submarine': 'Attack Sub',
+  'Fleet Aircraft Carrier': 'Carrier',
+  'Cruise Missile Launcher': 'Cruise Missiles',
+  'Rogue Insurgent Cell': 'Militia',
+};
+
+export function cardTitleFor(displayName) {
+  if (CARD_TITLES[displayName]) return CARD_TITLES[displayName];
+  const n = String(displayName || '');
+  if (n.length <= 16) return n;
+  return n.replace(/\b(Battalion|Brigade|Regiment|Squadron|Battery|Wing)\b/g, '').replace(/\s+/g, ' ').trim();
+}
 
 export const UPGRADE_CLASSES = ['air_superiority_fighter', 'stealth_fighter', 'strike_fighter', 'heavy_bomber', 'main_battle_tank', 'mobile_artillery'];
 
@@ -182,6 +229,7 @@ export function getUnitDisplayMeta(unitOrTypeId, iso3 = 'USA', level = null, sta
     typeId,
     displayName: base ? base.displayName : (tpl.name || typeId),
     shortModel,
+    cardTitle: cardTitleFor(base ? base.displayName : (tpl.name || typeId)),
     portrait: base ? base.portrait : (GENERIC_PORTRAITS[typeId] || 'motorized_infantry.webp'),
     doctrine,
     doctrineName: DOCTRINES[doctrine].name,
@@ -533,7 +581,7 @@ export function sellResource(state, nationId, resource, amount) {
   amount = Math.floor(Number(amount) || 0);
   if (!econ || !MARKET_RESOURCES.includes(resource)) return { ok: false, error: 'Invalid resource' };
   if (amount <= 0) return { ok: false, error: 'Amount must be positive' };
-  if ((econ.resources[resource] || 0) < amount) return { ok: false, error: 'Insufficient ' + resource + ' in stock' };
+  if ((econ.resources[resource] || 0) < amount) return { ok: false, error: 'Insufficient ' + formatBuildingName(resource) + ' in stock' };
   const unit = state.market.prices[resource];
   const revenue = Math.floor(unit * amount * (1 - MARKET_FEE));
   econ.resources[resource] -= amount;
@@ -558,7 +606,7 @@ export function proposeTrade(state, fromId, toId, give, want, clock) {
   const g = clean(give), w = clean(want);
   if (!Object.keys(g).length || !Object.keys(w).length) return { ok: false, error: 'Offer must give and request at least one resource' };
   const fromEcon = state.economies[fromId];
-  for (const [k, v] of Object.entries(g)) if ((fromEcon.resources[k] || 0) < v) return { ok: false, error: 'You lack ' + k + ' to offer' };
+  for (const [k, v] of Object.entries(g)) if ((fromEcon.resources[k] || 0) < v) return { ok: false, error: 'You lack ' + formatBuildingName(k) + ' to offer' };
 
   // AI evaluation
   const toEcon = state.economies[toId];
@@ -726,7 +774,7 @@ export function launchMissileStrike(state, graph, nationId, launcherId, targetPr
   if (!pv.inRange) return { ok: false, error: 'Target out of missile range' };
   if (!pv.hostile) return { ok: false, error: 'Target must be an enemy or neutral foreign province' };
   const econ = state.economies[nationId];
-  for (const [k, v] of Object.entries(MISSILE_COST)) if ((econ.resources[k] || 0) < v) return { ok: false, error: 'Insufficient ' + k + ' for strike' };
+  for (const [k, v] of Object.entries(MISSILE_COST)) if ((econ.resources[k] || 0) < v) return { ok: false, error: 'Insufficient ' + formatBuildingName(k) + ' for strike' };
   for (const [k, v] of Object.entries(MISSILE_COST)) econ.resources[k] -= v;
   const launcher = state.units[launcherId];
   const intercepted = rng() * 100 < pv.interceptionPct;
@@ -834,4 +882,70 @@ export function ensurePass2State(state, graph) {
     state._coastalProvinces = new Set(Object.entries(graph.coastalSeaByProvince).filter(([, v]) => v && v.length).map(([k]) => k));
   }
   for (const u of Object.values(state.units || {})) decorateUnit(state, u);
+  applyPass3Fixes(state);
+}
+
+// ---------------------------------------------------------------------------
+// 12. Pass 3: human-readable labels, pluralization, terrain corrections
+// ---------------------------------------------------------------------------
+
+export const BUILDING_NAMES = {
+  airbase: 'Airbase',
+  armyBase: 'Army Base',
+  navalBase: 'Naval Base',
+  armsIndustry: 'Arms Industry',
+  recruitingOffice: 'Recruiting Office',
+  bunkers: 'Bunkers',
+  bunker: 'Bunker',
+  secretWeaponsLab: 'Secret Weapons Lab',
+  militaryHighway: 'Military Highway',
+  port: 'Port',
+  radarStation: 'Radar Station',
+};
+
+export function formatBuildingName(id) {
+  if (id == null || id === '') return 'Building';
+  const key = String(id);
+  if (BUILDING_NAMES[key]) return BUILDING_NAMES[key];
+  const words = key.replace(/[_-]+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim().split(/\s+/);
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') || 'Building';
+}
+
+export function pluralize(n, singular, plural) {
+  const count = Number(n) || 0;
+  return count + ' ' + (Math.abs(count) === 1 ? singular : (plural || singular + 's'));
+}
+
+// Short nation labels for tight mobile subtitles.
+const SHORT_NATION_NAMES = {
+  USA: 'USA', GBR: 'UK', RUS: 'Russia', CHN: 'China', KOR: 'South Korea', PRK: 'North Korea',
+  ARE: 'UAE', COD: 'DR Congo', COG: 'Congo', CAF: 'CAR', BIH: 'Bosnia', DOM: 'Dominican Rep.',
+  GNQ: 'Eq. Guinea', PNG: 'Papua N.G.', TTO: 'Trinidad', SAU: 'Saudi Arabia', ZAF: 'South Africa',
+  CZE: 'Czechia', NLD: 'Netherlands', NZL: 'New Zealand',
+};
+export function shortNationName(nationOrId, fallbackName) {
+  const id = typeof nationOrId === 'object' && nationOrId ? nationOrId.id : nationOrId;
+  const name = (typeof nationOrId === 'object' && nationOrId ? nationOrId.name : fallbackName) || String(id || '');
+  if (SHORT_NATION_NAMES[id]) return SHORT_NATION_NAMES[id];
+  return name.length > 16 ? String(id || name) : name;
+}
+
+export function cleanDisplayName(name) {
+  return typeof name === 'string' ? name.replace(/\s{2,}/g, ' ').trim() : name;
+}
+
+// Provinces whose majority-area terrain misrepresents the flatland / coastal capital they are named for.
+// Washington, D.C. Province spans the Appalachians, but the capital itself sits on the Atlantic coastal plain / Piedmont.
+export const TERRAIN_CORRECTIONS = {
+  p57: { terrain: 'forests', reason: 'Washington, D.C. lies on the coastal plain / Piedmont, not in the Appalachians' },
+};
+
+export function applyPass3Fixes(state) {
+  for (const [pid, fix] of Object.entries(TERRAIN_CORRECTIONS)) {
+    const p = state.provinces?.[pid];
+    if (p && p.terrain !== fix.terrain) p.terrain = fix.terrain;
+  }
+  for (const p of Object.values(state.provinces || {})) p.name = cleanDisplayName(p.name);
+  for (const c of Object.values(state.cities || {})) c.name = cleanDisplayName(c.name);
+  for (const n of Object.values(state.nations || {})) n.name = cleanDisplayName(n.name);
 }
