@@ -1509,7 +1509,8 @@ async function main() {
 
     if (sel.level === 'province' || sel.level === 'city') {
       selDetailLabel.style = selDetailStyle;
-      const name = sel.level === 'city' ? sel.urban.n : sel.obj.n;
+      const uObj = sel.urban || sel.city || sel.obj;
+      const name = sel.level === 'city' ? (uObj?.n || uObj?.name || sel.obj?.n || '') : (sel.obj?.n || '');
       selDetailLabel.text = sel.level === 'city' ? '◆ ' + name : name;
       let dpx = 14;
       selDetailLabel.scale.set(dpx / (26 * s));
@@ -1517,8 +1518,8 @@ async function main() {
         dpx *= maxW / (selDetailLabel.width * s);
         selDetailLabel.scale.set(dpx / (26 * s));
       }
-      const lx = sel.level === 'city' ? sel.urban.x : sel.obj.x;
-      const ly = sel.level === 'city' ? sel.urban.y : sel.obj.y;
+      const lx = sel.level === 'city' ? (uObj?.x ?? sel.obj?.x ?? 0) : (sel.obj?.x ?? 0);
+      const ly = sel.level === 'city' ? (uObj?.y ?? sel.obj?.y ?? 0) : (sel.obj?.y ?? 0);
       selDetailLabel.position.set(lx, ly + 14 / s);
       clampLabelToScreen(selDetailLabel);
       selDetailLabel.visible = true;
