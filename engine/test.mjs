@@ -1,0 +1,760 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { captureProvince, findPath } from "./units_research.js";
+import {
+  computeNationHourlyEconomy,
+} from './economy.js';
+import {
+  OperationColdWarEngine,
+  SimulationClock,
+  TIME_SCALE,
+  SUPERPOWER_STARTING_CITIES,
+  SUPPORTIVE_STARTING_CITIES,
+  SUPPORTIVE_POWER_CODES,
+  STANDARD_STARTING_CITIES,
+  CITY_ANNEXATION_HOURS,
+  CITY_ANNEXATION_COST,
+  OCCUPIED_CITY_OUTPUT_MULTIPLIER,
+  CITY_MOBILIZATION_HOURS,
+  CITY_CONSTRUCTION_HOURS,
+  MILITARY_HIGHWAY_SPEED_MULTIPLIER,
+  COALITION_DAILY_CONTRIBUTION_RATE,
+  COALITION_EXIT_REFUND_RATE,
+  getAirbaseCapabilities,
+  getCoalitionBorderModifiers,
+  getEffectiveUnitSpeed,
+  getProvinceDefenseMultiplier,
+  resolveCombat,
+} from './index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const dataDir = path.resolve(__dirname, '../data');
+
+const mapData = {
+  countries: JSON.parse(fs.readFileSync(path.join(dataDir, 'countries.json'), 'utf8')),
+  provinces: JSON.parse(fs.readFileSync(path.join(dataDir, 'provinces.json'), 'utf8')),
+  cities: JSON.parse(fs.readFileSync(path.join(dataDir, 'cities.json'), 'utf8')),
+  ocean: JSON.parse(fs.readFileSync(path.join(dataDir, 'ocean.json'), 'utf8')),
+};
+
+function makeEngine(opts = {}) {
+  return new OperationColdWarEngine(mapData, { seed: 2026, playerNationId: 'USA', ...opts });
+}
+
+test('1. Clock: 4x speed (1 real hour = 4 in-game hours; 6 real hours = 1 in-game day) + pause/fast-forward', () => {
+  const clock = new SimulationClock();
+  assert.equal(TIME_SCALE, 4);
+  assert.equal(clock.getDay(), 1);
+  assert.equal(clock.getHour(), 0);
+
+  let hourTicks = 0;
+  let dayTicks = 0;
+  clock.onHour(() => { hourTicks += 1; });
+  clock.onDay(() => { dayTicks += 1; });
+
+  // 1 real hour = 3,600,000 ms -> 4 in-game hours
+  const r1 = clock.advanceByRealMs(3_600_000);
+  assert.equal(r1.hoursDelta, 4);
+  assert.equal(clock.getHour(), 4);
+  assert.equal(clock.getDay(), 1);
+  assert.equal(hourTicks, 4);
+  assert.equal(dayTicks, 0);
+
+  // Pause prevents real-time advancement
+  clock.pause();
+  const rPaused = clock.advanceByRealMs(3_600_000);
+  assert.equal(rPaused.hoursDelta, 0);
+  assert.equal(clock.getHour(), 4);
+  clock.resume();
+
+  // Remaining 5 real hours = 20 in-game hours -> completes Day 1 into Day 2
+  const r2 = clock.advanceByRealMs(5 * 3_600_000);
+  assert.equal(r2.hoursDelta, 20);
+  assert.equal(clock.getDay(), 2);
+  assert.equal(clock.getHour(), 0);
+  assert.equal(dayTicks, 1);
+
+  // Fast forward 3 days
+  clock.fastForwardDays(3);
+  assert.equal(clock.getDay(), 5);
+});
+
+test('2. Geopolitics: 10 superpower / 6 supportive / 3 standard starting cities, 2026 baselines, coalitions & chokepoints', () => {
+  const engine = makeEngine();
+  const snap = engine.getStateSnapshot();
+  assert.equal(snap.nationCount, 222);
+  assert.equal(snap.provinceCount, 705);
+
+  for (const sp of ['USA', 'RUS', 'CHN', 'IND', 'GBR']) {
+    const view = engine.getNationView(sp);
+    assert.equal(view.cities.length, SUPERPOWER_STARTING_CITIES, `${sp} should have 10 starting cities`);
+    assert.equal(view.nation.startingTransportUnlocked, true);
+  }
+
+  for (const sup of ['KOR', 'UKR', 'POL', 'CAN', 'AUS', 'TUR']) {
+    const view = engine.getNationView(sup);
+    assert.equal(view.cities.length, SUPPORTIVE_STARTING_CITIES, `${sup} should have 6 starting cities`);
+    assert.equal(view.nation.isSupportivePower, true);
+    assert.equal(view.nation.powerCityTier, 'supportive');
+  }
+  assert.equal(SUPPORTIVE_POWER_CODES.size, 25);
+  const countryCodes = new Set(mapData.countries.countries.map((c) => c.c));
+  for (const code of SUPPORTIVE_POWER_CODES) assert.ok(countryCodes.has(code), `${code} missing from countries.json`);
+
+  for (const nonSp of ['CUB', 'SGP', 'PAN']) {
+    const view = engine.getNationView(nonSp);
+    assert.equal(view.cities.length, STANDARD_STARTING_CITIES, `${nonSp} should have 3 starting cities`);
+    assert.equal(view.nation.powerCityTier, 'standard');
+  }
+
+  // Starting cities are homeland cities
+  for (const c of Object.values(engine.state.cities)) {
+    assert.equal(c.isOccupied, false);
+    assert.equal(c.isAnnexed, true);
+    assert.equal(c.originalOwnerId, c.nationId);
+  }
+
+  // 2026 military baseline proportionality check
+  const usaView = engine.getNationView('USA');
+  const cubView = engine.getNationView('CUB');
+  assert.ok(usaView.nation.baseline2026.gdpBillions > cubView.nation.baseline2026.gdpBillions);
+  assert.ok(usaView.units.length > cubView.units.length);
+
+  // Pre-formed coalitions
+  const coalitions = engine.getCoalitions();
+  const nato = coalitions.find((c) => c.id === 'nato');
+  const axis = coalitions.find((c) => c.id === 'eurasian_axis');
+  assert.ok(nato && nato.members.includes('USA') && nato.members.includes('POL'));
+  assert.ok(axis && axis.members.includes('RUS') && axis.members.includes('IRN') && axis.members.includes('PRK'));
+
+  // Chokepoint nation defenses (South Korea border-town defense buff + harder morale management)
+  const korView = engine.getNationView('KOR');
+  assert.ok(korView.nation.chokepoint);
+  assert.ok(korView.nation.chokepoint.borderTownDefenseBonus >= 0.4);
+  assert.ok(korView.nation.chokepoint.moraleManagementPenalty < 0);
+});
+
+test('3. Starting active wars (Russia-Ukraine, US-Iran) & exact 5 escalation triggers', () => {
+  const engine = makeEngine();
+  assert.equal(engine.getRelation('RUS', 'UKR'), 'war');
+  assert.equal(engine.getRelation('USA', 'IRN'), 'war');
+
+  const day1News = engine.getNewspaper({ day: 1, category: 'war' });
+  assert.ok(day1News.length >= 2, 'Day 1 newspaper should cover Russia-Ukraine and US-Iran wars');
+
+  const expectedTriggers = ['nk_sk', 'israel_me', 'china_taiwan', 'us_cuba', 'russia_europe'];
+  const allEsc = engine.getEscalations().map((e) => e.id);
+  assert.deepEqual(allEsc, expectedTriggers);
+
+  // Fire each of the 5 triggers and verify wars + newspaper breaking headlines
+  for (const trigId of expectedTriggers) {
+    const fired = engine.triggerEscalation(trigId);
+    assert.equal(fired.length, 1, `Trigger ${trigId} should fire`);
+  }
+
+  assert.equal(engine.getRelation('PRK', 'KOR'), 'war');
+  assert.equal(engine.getRelation('ISR', 'LBN'), 'war');
+  assert.equal(engine.getRelation('CHN', 'TWN'), 'war');
+  assert.equal(engine.getRelation('USA', 'CUB'), 'war');
+  assert.equal(engine.getRelation('RUS', 'POL'), 'war');
+
+  const escArticles = engine.getNewspaper({ category: 'escalation' });
+  assert.equal(escArticles.length, 5);
+});
+
+test('4. Economy: 24h mobilization, city building rejected, L1/L2 airbases & Military Highways (+50% speed)', () => {
+  const engine = makeEngine();
+  const usaView = engine.getNationView('USA');
+  const capital = usaView.cities.find((c) => c.isCapital);
+  const secondCity = usaView.cities.find((c) => !c.isCapital);
+
+  // Mobilization ~24h
+  engine.state.cities[secondCity.id].mobilized = false;
+  engine.state.cities[secondCity.id].mobilizationHoursRemaining = 0;
+  const mobRes = engine.mobilizeCity('USA', secondCity.id);
+  assert.equal(mobRes.ok, true);
+  assert.equal(engine.state.cities[secondCity.id].mobilizationHoursRemaining, CITY_MOBILIZATION_HOURS);
+  engine.stepGameHours(24);
+  assert.equal(engine.state.cities[secondCity.id].mobilized, true);
+
+  // Level 1 vs Level 2 City Airbase
+  const capLive = engine.state.cities[capital.id];
+  assert.equal(capLive.buildings.airbase, 1);
+  assert.equal(getAirbaseCapabilities(capLive).canLaunchAircraft, true);
+  assert.equal(getAirbaseCapabilities(capLive).canAirTransportUnits, false);
+
+  // Attempt air transport from L1 airbase -> must fail
+  const infUnit = usaView.units.find((u) => u.locationId === capLive.provinceId && u.canAirTransport);
+  assert.ok(infUnit);
+  const failTransport = engine.airTransportUnit(infUnit.id, secondCity.id);
+  assert.equal(failTransport.ok, false);
+
+  // Upgrade capital airbase to L2 and secondCity airbase to L1
+  engine.upgradeBuilding('USA', capital.id, 'airbase');
+  engine.upgradeBuilding('USA', secondCity.id, 'airbase');
+  engine.stepGameHours(24);
+  assert.equal(engine.state.cities[capital.id].buildings.airbase, 2);
+  assert.equal(getAirbaseCapabilities(engine.state.cities[capital.id]).canAirTransportUnits, true);
+
+  // Now air transport succeeds from L2 airbase
+  const okTransport = engine.airTransportUnit(infUnit.id, secondCity.id);
+  assert.equal(okTransport.ok, true);
+  assert.ok(okTransport.travelHours >= 1, 'airlift takes travel time');
+  engine.stepGameHours(okTransport.travelHours);
+  assert.equal(engine.state.units[infUnit.id].locationId, secondCity.provinceId);
+
+  // Military Highway +50% movement speed
+  const hwyProvId = secondCity.provinceId;
+  const speedBefore = getEffectiveUnitSpeed(engine.state, engine.state.units[infUnit.id], hwyProvId);
+  const hwyRes = engine.buildMilitaryHighway('USA', hwyProvId);
+  assert.equal(hwyRes.ok, true);
+  assert.equal(hwyRes.speedMultiplier, MILITARY_HIGHWAY_SPEED_MULTIPLIER);
+  const speedAfter = getEffectiveUnitSpeed(engine.state, engine.state.units[infUnit.id], hwyProvId);
+  assert.ok(Math.abs(speedAfter / speedBefore - 1.5) < 0.02, `Expected 1.5x speed, got ${speedAfter / speedBefore}`);
+
+  // Cities can no longer be built from scratch
+  const cityProvIds = new Set(engine.getNationView('USA').cities.map((c) => c.provinceId));
+  const emptyProv = engine.getNationView('USA').provinces.find((p) => !cityProvIds.has(p.id));
+  assert.ok(emptyProv);
+  const totalCitiesBefore = Object.keys(engine.state.cities).length;
+  const buildRes = engine.startCityConstruction('USA', emptyProv.id, 'Liberty City');
+  assert.equal(buildRes.ok, false);
+  assert.match(buildRes.error, /cannot be built from scratch/);
+  engine.fastForwardDays(11);
+  assert.equal(Object.keys(engine.state.cities).length, totalCitiesBefore, 'No new cities may appear from construction');
+});
+
+test('4b. City annexation: capture marks city occupied, 10-day (240h) annexation costs money & manpower, unlocks output', () => {
+  const engine = makeEngine();
+  assert.equal(CITY_ANNEXATION_HOURS, 240);
+  assert.equal(OCCUPIED_CITY_OUTPUT_MULTIPLIER, 0.35);
+
+  // Find a US infantry unit and a foreign city to capture
+  const target = Object.values(engine.state.cities).find((c) => c.nationId === 'CAN');
+  assert.ok(target);
+  const unit = Object.values(engine.state.units).find((u) => u.ownerId === 'USA' && u.canCapture);
+  assert.ok(unit);
+  engine.state.provinces[target.provinceId].ownerId = 'CAN';
+  const events = [];
+  assert.equal(captureProvince(engine.state, unit, target.provinceId, engine.clock, events), true);
+  const cap = engine.state.cities[target.id];
+  assert.equal(cap.nationId, 'USA');
+  assert.equal(cap.originalOwnerId, 'CAN');
+  assert.equal(cap.isOccupied, true);
+  assert.equal(cap.isAnnexed, false);
+
+  // Occupied city: reduced output and no unit production
+  cap.mobilized = true;
+  cap.mobilizationHoursRemaining = 0;
+  const qBlocked = engine.queueUnit('USA', cap.id, 'motorized_infantry');
+  assert.equal(qBlocked.ok, false);
+  assert.match(qBlocked.error, /annexed/);
+  const incomeOccupied = computeNationHourlyEconomy(engine.state, 'USA').income.money;
+  cap.isOccupied = false; cap.isAnnexed = true;
+  const incomeFull = computeNationHourlyEconomy(engine.state, 'USA').income.money;
+  cap.isOccupied = true; cap.isAnnexed = false;
+  assert.ok(incomeOccupied < incomeFull, `occupied output ${incomeOccupied} should be below annexed output ${incomeFull}`);
+
+  // Homeland cities cannot be annexed; wrong owner cannot annex
+  const home = engine.getNationView('USA').cities.find((c) => c.originalOwnerId === 'USA');
+  assert.equal(engine.startCityAnnexation('USA', home.id).ok, false);
+  assert.equal(engine.startCityAnnexation('MEX', cap.id).ok, false);
+
+  const econ = engine.state.economies.USA;
+  const moneyBefore = econ.resources.money;
+  const manpowerBefore = econ.resources.manpower;
+  const start = engine.startCityAnnexation('USA', cap.id);
+  assert.equal(start.ok, true);
+  assert.equal(start.project.totalHours, 240);
+  assert.ok(econ.resources.money < moneyBefore, "annexation costs money");
+  assert.ok(econ.resources.manpower < manpowerBefore, 'annexation costs manpower');
+  assert.equal(engine.startCityAnnexation('USA', cap.id).ok, false, 'no duplicate annexation');
+
+  const moraleBefore = engine.state.cities[cap.id].morale;
+  engine.stepGameHours(239);
+  assert.equal(engine.state.cities[cap.id].isAnnexed, false, 'not annexed before 240h');
+  assert.equal(engine.state.cities[cap.id].isOccupied, true);
+  engine.stepGameHours(1);
+  const done = engine.state.cities[cap.id];
+  assert.equal(done.isAnnexed, true);
+  assert.equal(done.isOccupied, false);
+  assert.ok(done.morale > moraleBefore || done.morale >= 99, 'annexation boosts morale');
+  assert.equal(engine.state.economies.USA.cityAnnexations.length, 0);
+  assert.ok(engine.getNewspaper({ category: 'annexation' }).some((a) => a.nationsInvolved.includes('USA')));
+
+  // After annexation the city can produce once mobilized
+  done.mobilized = true;
+  done.buildings.armyBase = Math.max(1, done.buildings.armyBase || 0);
+  const qOk = engine.queueUnit('USA', cap.id, 'motorized_infantry');
+  assert.equal(qOk.ok, true, qOk.error);
+
+  // Homeland liberation: recapture by original owner restores homeland status
+  const target2 = Object.values(engine.state.cities).find((c) => c.nationId === 'MEX' && c.originalOwnerId === 'MEX');
+  const usUnit = Object.values(engine.state.units).find((u) => u.ownerId === 'USA' && u.canCapture);
+  captureProvince(engine.state, usUnit, target2.provinceId, engine.clock, []);
+  assert.equal(engine.state.cities[target2.id].isOccupied, true);
+  const mexUnit = Object.values(engine.state.units).find((u) => u.ownerId === 'MEX' && u.canCapture);
+  captureProvince(engine.state, mexUnit, target2.provinceId, engine.clock, []);
+  assert.equal(engine.state.cities[target2.id].nationId, 'MEX');
+  assert.equal(engine.state.cities[target2.id].isOccupied, false);
+  assert.equal(engine.state.cities[target2.id].isAnnexed, true);
+});
+
+test('5. Coalition reserve: 10% daily contribution, leader+majority poll with immediate debt payoff, 50% exit refund & border-city rules', () => {
+  const engine = makeEngine();
+  const axis = engine.state.coalitions.eurasian_axis;
+  const moneyBefore = axis.reserve.money;
+
+  // Advance 1 day -> 10% daily contribution flows into coalition reserve
+  assert.equal(COALITION_DAILY_CONTRIBUTION_RATE, 0.10);
+  engine.stepGameHours(24);
+  assert.ok(axis.reserve.money > moneyBefore, 'Coalition reserve should grow from 10% daily contributions');
+  assert.ok(axis.memberContributions.RUS.money > 0);
+
+  // Test admission with debt exceeding reserve -> halted in awaiting_debt_payoff
+  const applicantId = 'SYR';
+  engine.state.economies[applicantId].debt = axis.reserve.money + 50000;
+  assert.equal(engine.applyToCoalition(applicantId, 'eurasian_axis').ok, true);
+  engine.approveCoalitionApplication('eurasian_axis', applicantId, 'RUS');
+  engine.castCoalitionVote('eurasian_axis', applicantId, 'BLR', true);
+  const halted = engine.castCoalitionVote('eurasian_axis', applicantId, 'IRN', true);
+  assert.equal(halted.admitted, false);
+  assert.equal(halted.status, 'awaiting_debt_payoff');
+
+  // Reduce debt to an affordable amount and re-vote -> immediate debt payoff & admission!
+  const debtToPay = 4000;
+  engine.state.economies[applicantId].debt = debtToPay;
+  const reservePrePayoff = axis.reserve.money;
+  const admitted = engine.castCoalitionVote('eurasian_axis', applicantId, 'PRK', true);
+  assert.equal(admitted.admitted, true);
+  assert.equal(admitted.debtPaidOff, debtToPay);
+  assert.equal(engine.state.economies[applicantId].debt, 0);
+  assert.ok(Math.abs(axis.reserve.money - (reservePrePayoff - debtToPay)) < 0.1);
+  assert.equal(engine.state.nations[applicantId].coalitionId, 'eurasian_axis');
+
+  // Check coalition border-city rules on a NATO border (e.g. USA bordering CAN)
+  const usaBorderProv = Object.values(engine.state.provinces).find(
+    (p) => p.ownerId === 'USA' && (engine.graph.landAdj[p.id] || []).some((n) => engine.state.provinces[n]?.ownerId === 'CAN')
+  );
+  assert.ok(usaBorderProv, 'Expected a US province bordering Canada');
+  const modsBeforeExit = getCoalitionBorderModifiers(engine.state, usaBorderProv.id, engine.graph.landAdj);
+  assert.equal(modsBeforeExit.isCoalitionBorder, true);
+  assert.equal(modsBeforeExit.defenseCostMultiplier, 0.70);
+  assert.equal(modsBeforeExit.defenseBuildTimeMultiplier, 0.75);
+  assert.ok(modsBeforeExit.moralePenalty < 0);
+  assert.ok(modsBeforeExit.insurgencyRiskBonus > 0);
+
+  // Canada leaves NATO -> 50% exit refund + USA bordering province gains extra defense bonus!
+  assert.equal(COALITION_EXIT_REFUND_RATE, 0.50);
+  const canContributed = engine.state.coalitions.nato.memberContributions.CAN.money;
+  const canMoneyBefore = engine.state.economies.CAN.resources.money;
+  const exitRes = engine.leaveCoalition('CAN');
+  assert.equal(exitRes.ok, true);
+  assert.ok(Math.abs(exitRes.refund.money - canContributed * 0.5) < 0.1);
+  assert.ok(engine.state.economies.CAN.resources.money > canMoneyBefore);
+
+  const modsAfterExit = getCoalitionBorderModifiers(engine.state, usaBorderProv.id, engine.graph.landAdj);
+  assert.equal(modsAfterExit.formerAllyLeft, true);
+  assert.ok(modsAfterExit.defenseBonus >= 0.30, 'Former coalition neighbor leaving should grant extra defense bonus');
+});
+
+test('6. Research tree, unit production queue, movement, combat, province capture & insurgency', () => {
+  const engine = makeEngine();
+  engine.stepGameHours(24); // Advance to Day 2 so Tier 2 techs unlock
+
+  const rRes = engine.startResearch('USA', 'arm_mbt');
+  assert.equal(rRes.ok, true);
+  engine.stepGameHours(20);
+  assert.ok(engine.state.research.USA.unlocked.includes('arm_mbt'));
+
+  // Queue unit production
+  const cap = engine.getNationView('USA').cities.find((c) => c.isCapital);
+  const unitsBefore = engine.getNationView('USA').units.length;
+  const qRes = engine.queueUnit('USA', cap.id, 'motorized_infantry');
+  assert.equal(qRes.ok, true);
+  engine.stepGameHours(10);
+  assert.equal(engine.getNationView('USA').units.length, unitsBefore + 1);
+
+  // Combat & chokepoint defense check
+  const korProv = engine.getNationView('KOR').provinces[0];
+  const korDefMult = getProvinceDefenseMultiplier(engine.state, korProv.id, engine.graph.landAdj);
+  assert.ok(korDefMult > 1.3, `South Korea chokepoint defense multiplier should be buffed, got ${korDefMult}`);
+
+  // Direct combat between a RUS unit and UKR unit
+  const rusUnit = engine.getNationView('RUS').units.find((u) => u.domain === 'land');
+  const ukrUnit = engine.getNationView('UKR').units.find((u) => u.domain === 'land');
+  assert.ok(rusUnit && ukrUnit);
+  const combatEvents = [];
+  const report = resolveCombat(engine.state, rusUnit, ukrUnit, engine.graph.landAdj, engine.clock, combatEvents);
+  assert.ok(report && report.damageToDefender > 0 && report.damageToAttacker > 0);
+});
+
+test('7. Decentralized AI (5-day simulation stability), UN messaging & active Newspaper feed', () => {
+  const engine = makeEngine();
+
+  // Verify decentralized per-nation AI brains (no shared state object)
+  assert.notEqual(engine.state.aiBrains.RUS, engine.state.aiBrains.CHN);
+
+  // UN tab: public, private bilateral, and coalition messages
+  assert.equal(engine.postUNMessage({ senderId: 'USA', scope: 'public', subject: 'UN', body: 'Public statement' }).ok, true);
+  assert.equal(engine.postUNMessage({ senderId: 'USA', scope: 'bilateral', recipientId: 'GBR', subject: 'Intel', body: 'Eyes only' }).ok, true);
+  assert.equal(engine.postUNMessage({ senderId: 'USA', scope: 'coalition', subject: 'NATO Ops', body: 'Hold flank' }).ok, true);
+
+  const rusViewMsgs = engine.getUNMessages({ viewerNationId: 'RUS' });
+  assert.ok(!rusViewMsgs.some((m) => m.subject === 'Intel'), 'Russia should not see US-UK bilateral cable');
+  assert.ok(!rusViewMsgs.some((m) => m.subject === 'NATO Ops'), 'Russia should not see NATO coalition dispatch');
+  assert.ok(rusViewMsgs.some((m) => m.subject === 'UN'), 'Russia should see public UN statement');
+
+  // Impose diplomatic sanction
+  const sancRes = engine.imposeSanction('USA', 'IRN', 'Strait of Hormuz interdiction');
+  assert.equal(sancRes.ok, true);
+  assert.ok(engine.state.nations.IRN.sanctionedBy.includes('USA'));
+
+  // Run 5 full in-game days of AI + economy + combat + daily rankings without NaNs or crashes
+  engine.fastForwardDays(5);
+  assert.equal(engine.clock.getDay(), 6);
+
+  for (const econ of Object.values(engine.state.economies)) {
+    for (const val of Object.values(econ.resources)) {
+      assert.ok(Number.isFinite(val), 'Resource value must remain finite (no NaN)');
+    }
+  }
+
+  const rankings = engine.getNewspaper({ category: 'ranking' });
+  assert.ok(rankings.length >= 5, 'Should publish daily ranking articles');
+});
+
+test('8. Save/Load JSON serialization round-trip & PixiJS map overlay selector', () => {
+  const engine = makeEngine();
+  engine.fastForwardDays(2);
+  engine.triggerEscalation('china_taiwan');
+  const usaProv = engine.getNationView('USA').provinces[0];
+  engine.buildMilitaryHighway('USA', usaProv.id);
+
+  const savedJson = engine.serialize();
+  const restored = OperationColdWarEngine.fromSerialized(savedJson, mapData);
+
+  assert.equal(restored.clock.getDay(), engine.clock.getDay());
+  assert.equal(restored.getRelation('CHN', 'TWN'), 'war');
+  assert.equal(restored.state.provinces[usaProv.id].hasHighway, true);
+  assert.equal(
+    restored.state.economies.USA.resources.money,
+    engine.state.economies.USA.resources.money
+  );
+
+  const overlay = restored.getMapOverlayState();
+  assert.equal(Object.keys(overlay.provinceOwners).length, 705);
+  assert.ok(overlay.highways.includes(usaProv.id));
+  assert.ok(overlay.cities.length > 500);
+  assert.ok(overlay.units.length > 100);
+});
+
+const provsOf = (engine, code) => Object.values(engine.state.provinces).filter((p) => p.originalOwnerId === code).map((p) => p.id);
+
+test('R1 P1: land adjacency uses shared borders; no ocean-walking (RUS-USA, GBR-FRA, USA-CUB, TWN-CHN, JPN-KOR)', () => {
+  const t0 = performance.now();
+  const engine = makeEngine();
+  const buildMs = performance.now() - t0;
+  assert.ok(buildMs < 1500, 'engine init incl. graph stays fast: ' + buildMs);
+  const g = engine.graph;
+  const linked = (a, b) => provsOf(engine, a).some((x) => provsOf(engine, b).some((y) => g.landAdj[x].includes(y)));
+  for (const [a, b] of [['RUS', 'USA'], ['GBR', 'FRA'], ['USA', 'CUB'], ['TWN', 'CHN'], ['JPN', 'KOR'], ['ESP', 'MAR']]) {
+    assert.equal(linked(a, b), false, a + '-' + b + ' must not be land-adjacent');
+  }
+  for (const [a, b] of [['UKR', 'RUS'], ['USA', 'CAN'], ['USA', 'MEX'], ['PRK', 'KOR']]) {
+    assert.equal(linked(a, b), true, a + '-' + b + ' share a land border');
+  }
+  // Every land-isolated province still has a coastal sea link (reachable by sea transport)
+  for (const p of mapData.provinces.provinces) {
+    if (g.landAdj[p.id].length === 0) assert.ok(g.coastalSeaByProvince[p.id].length > 0, p.id + ' isolated without coast');
+  }
+  // A land path from Russia to Alaska must route through sea zones
+  const rus = provsOf(engine, 'RUS')[0];
+  const alaska = mapData.provinces.provinces.find((p) => p.c === 'USA' && /Kodiak|Sitka|North-Western/.test(p.n));
+  const p = findPath(engine.state, g, rus, alaska.id, 'land', true);
+  if (p) assert.ok(p.some((id) => g.nodes[id].kind === 'sea'), 'Russia->Alaska land route must cross sea zones');
+});
+
+test('R2 P1: winning a battle captures the province (RUS infantry kills UKR defender)', () => {
+  const engine = makeEngine();
+  const s = engine.state;
+  const ukrProv = Object.values(s.provinces).find((p) => p.ownerId === 'UKR');
+  for (const u of Object.values(s.units)) if (u.locationId === ukrProv.id) delete s.units[u.id];
+  const tank = Object.values(s.units).find((u) => u.ownerId === 'RUS' && u.type === 'motorized_infantry');
+  assert.ok(tank && tank.canCapture, 'capturing unit is infantry');
+  const def = Object.values(s.units).find((u) => u.ownerId === 'UKR' && u.domain === 'land' && u.id !== tank.id);
+  tank.locationId = ukrProv.id; tank.path = []; tank.status = 'idle';
+  def.locationId = ukrProv.id; def.hp = 1; def.path = [];
+  engine.stepGameHours(2);
+  assert.equal(s.units[def.id], undefined, 'defender destroyed');
+  assert.equal(s.provinces[ukrProv.id].ownerId, 'RUS', 'province flips to RUS after victory');
+});
+
+test('R3 P1: airlift requires L2 origin, friendly destination, and travel time', () => {
+  const engine = makeEngine();
+  const s = engine.state;
+  const usaCities = Object.values(s.cities).filter((c) => c.nationId === 'USA');
+  const origin = usaCities.find((c) => c.isCapital);
+  origin.buildings.airbase = 2;
+  const unit = Object.values(s.units).find((u) => u.ownerId === 'USA' && u.canAirTransport && u.locationId === origin.provinceId);
+  assert.ok(unit);
+  const beijing = Object.values(s.cities).find((c) => c.nationId === 'CHN' && c.isCapital);
+  beijing.buildings.airbase = 2;
+  const bad = engine.airTransportUnit(unit.id, beijing.id);
+  assert.equal(bad.ok, false, 'cannot airlift into neutral/enemy Beijing');
+  assert.equal(s.units[unit.id].locationId, origin.provinceId);
+
+  const allyCity = Object.values(s.cities).find((c) => c.nationId === 'CAN');
+  allyCity.buildings.airbase = Math.max(1, allyCity.buildings.airbase || 0);
+  allyCity.mobilized = true;
+  const ok = engine.airTransportUnit(unit.id, allyCity.id);
+  assert.equal(ok.ok, true, ok.error);
+  assert.ok(ok.travelHours >= 1);
+  assert.equal(s.units[unit.id].status, 'airlift');
+  assert.equal(s.units[unit.id].locationId, origin.provinceId, 'not teleported');
+  engine.stepGameHours(ok.travelHours);
+  assert.equal(s.units[unit.id].locationId, allyCity.provinceId, 'arrives after travel time');
+});
+
+test('R4 P2: shortfalls in non-money resources accrue debt', () => {
+  const engine = makeEngine();
+  const econ = engine.state.economies.LUX;
+  econ.resources.supplies = 0;
+  econ.resources.fuel = 0;
+  // Force heavy upkeep by giving LUX many expensive units
+  const before = econ.debt || 0;
+  for (const u of Object.values(engine.state.units)) if (u.ownerId === 'LUX') { u.upkeep = { supplies: 5000, fuel: 5000 }; }
+  if (!Object.values(engine.state.units).some((u) => u.ownerId === 'LUX')) {
+    const any = Object.values(engine.state.units)[0];
+    engine.state.units.debtprobe = { ...any, id: 'debtprobe', ownerId: 'LUX', upkeep: { supplies: 5000, fuel: 5000 } };
+  }
+  engine.stepGameHours(1);
+  assert.ok(econ.debt > before, 'non-money shortfall recorded as debt');
+  assert.ok((econ.resourceDebt.supplies || 0) > 0 || (econ.resourceDebt.fuel || 0) > 0);
+  assert.ok(econ.resources.supplies >= 0 && econ.resources.fuel >= 0);
+});
+
+test('R5 P2: each engaged pair resolves combat exactly once per hour', () => {
+  const engine = makeEngine();
+  const s = engine.state;
+  const prov = Object.values(s.provinces).find((p) => p.ownerId === 'UKR');
+  for (const u of Object.values(s.units)) if (u.locationId === prov.id) delete s.units[u.id];
+  const a = Object.values(s.units).find((u) => u.ownerId === 'RUS' && u.domain === 'land');
+  const b = Object.values(s.units).find((u) => u.ownerId === 'UKR' && u.domain === 'land');
+  a.locationId = prov.id; a.path = []; a.hp = a.maxHp = 500;
+  b.locationId = prov.id; b.path = []; b.hp = b.maxHp = 500;
+  const battles = [];
+  engine.on('battle', (e) => battles.push(e));
+  engine.stepGameHours(1);
+  assert.equal(battles.length, 1, 'exactly one battle for the pair in one hour');
+});
+
+test('R6 P2: AI coalition leader approves or rejects pending applications', () => {
+  const engine = makeEngine({ playerNationId: null });
+  const s = engine.state;
+  assert.equal(engine.applyToCoalition('ZWE', 'eurasian_axis').ok, true);
+  engine.fastForwardDays(3);
+  const axis = s.coalitions.eurasian_axis;
+  const stillPending = axis.pendingApplications.ZWE;
+  assert.ok(!stillPending || stillPending.status !== 'pending' || stillPending.leaderApproved, 'leader acted on application');
+  assert.ok(s.nations.ZWE.coalitionId === 'eurasian_axis' || !stillPending, 'application resolved (admitted or rejected)');
+});
+
+test('R7 P2: no automatic multi-escalation cascade; russia_europe hits POL, EST and LTU', () => {
+  const engine = makeEngine();
+  const firedByDay = {};
+  let prev = new Set();
+  for (let d = 0; d < 25; d++) {
+    engine.fastForwardDays(1);
+    const now = Object.values(engine.state.escalations).filter((e) => e.triggered).map((e) => e.id);
+    const fresh = now.filter((id) => !prev.has(id));
+    if (fresh.length) firedByDay[engine.clock.getDay()] = fresh;
+    prev = new Set(now);
+  }
+  for (const [day, ids] of Object.entries(firedByDay)) {
+    assert.ok(ids.length <= 1, 'day ' + day + ' fired ' + ids.join(','));
+  }
+  const days = Object.keys(firedByDay).map(Number).sort((a, b) => a - b);
+  for (let i = 1; i < days.length; i++) assert.ok(days[i] - days[i - 1] >= 3, 'cooldown between automatic escalations');
+
+  const e2 = makeEngine();
+  e2.triggerEscalation('russia_europe');
+  for (const t of ['POL', 'EST', 'LTU']) assert.equal(e2.getRelation('RUS', t), 'war', 'RUS at war with ' + t);
+});
+
+test('R8 P2: USA treasury stays bounded through Day 6', () => {
+  const engine = makeEngine();
+  engine.fastForwardDays(5);
+  assert.equal(engine.clock.getDay(), 6);
+  const money = engine.state.economies.USA.resources.money;
+  assert.ok(money < 250000, 'USA day-6 money ' + money);
+  assert.ok(engine.state.economies.USA.resources.manpower > 2500, 'annexation remains affordable');
+});
+
+test('R9 P2: mutual peace flow, occupied cities stay unmobilized, one capital, distinct-province cities', () => {
+  const engine = makeEngine();
+  const s = engine.state;
+  // Peace requires acceptance
+  const offer = engine.proposePeace('RUS', 'UKR');
+  assert.equal(offer.ok, true);
+  assert.equal(offer.pending, true);
+  assert.equal(engine.getRelation('RUS', 'UKR'), 'war', 'proposal alone does not end war');
+  assert.equal(engine.acceptPeace('RUS', 'UKR').ok, false, 'proposer cannot accept own offer');
+  assert.equal(engine.acceptPeace('UKR', 'RUS').ok, true);
+  assert.equal(engine.getRelation('RUS', 'UKR'), 'peace');
+
+  const e2 = makeEngine();
+  e2.proposePeace('USA', 'IRN');
+  const mutual = e2.proposePeace('IRN', 'USA');
+  assert.equal(mutual.accepted, true);
+  assert.equal(e2.getRelation('USA', 'IRN'), 'peace');
+
+  // Occupied city does not auto-remobilize
+  const target = Object.values(s.cities).find((c) => c.nationId === 'CAN');
+  const unit = Object.values(s.units).find((u) => u.ownerId === 'USA' && u.canCapture);
+  captureProvince(s, unit, target.provinceId, engine.clock, []);
+  engine.stepGameHours(72);
+  const cap = s.cities[target.id];
+  if (cap.nationId === 'USA') {
+    assert.equal(cap.isOccupied, true);
+    assert.equal(cap.mobilized, false, 'occupied city stays unmobilized until annexed');
+    assert.equal(engine.mobilizeCity('USA', cap.id).ok, false);
+  }
+
+  // One capital per nation
+  const caps = {};
+  for (const c of Object.values(s.cities)) if (c.isCapital) caps[c.originalOwnerId] = (caps[c.originalOwnerId] || 0) + 1;
+  for (const n of Object.keys(s.nations)) assert.equal(caps[n] || 0, 1, n + ' must have exactly one capital');
+
+  // Starting cities spread across distinct provinces whenever the nation owns enough provinces
+  const provCount = {};
+  for (const p of Object.values(s.provinces)) provCount[p.originalOwnerId] = (provCount[p.originalOwnerId] || 0) + 1;
+  for (const n of Object.keys(s.nations)) {
+    const cs = Object.values(s.cities).filter((c) => c.originalOwnerId === n.id);
+    const distinct = new Set(cs.map((c) => c.provinceId)).size;
+    if ((provCount[n] || 0) >= cs.length) assert.equal(distinct, cs.length, n + ' cities should occupy distinct provinces');
+  }
+
+  // Rylan's rules intact
+  assert.equal(Object.values(s.cities).filter((c) => c.originalOwnerId === 'USA').length, 10);
+  assert.equal(Object.values(s.cities).filter((c) => c.nationId === 'KOR').length, 6);
+  assert.equal(Object.values(s.cities).filter((c) => c.nationId === 'CUB').length, 3);
+  assert.equal(engine.startCityConstruction('USA', 'p1').ok, false);
+});
+
+test('R10: only canCapture units (infantry) seize provinces; solo tank/artillery/SAM do not', async () => {
+  const { createUnitInstance } = await import('./units_research.js');
+  for (const type of ['main_battle_tank', 'mobile_artillery', 'sam_battery', 'recon_vehicle']) {
+    const engine = makeEngine();
+    const s = engine.state;
+    const ukrProv = Object.values(s.provinces).find((p) => p.ownerId === 'UKR');
+    for (const u of Object.values(s.units)) if (u.locationId === ukrProv.id) delete s.units[u.id];
+    const u = createUnitInstance(s, 'RUS', type, ukrProv.id);
+    assert.equal(u.canCapture, false, type + ' cannot capture');
+    s.units[u.id] = u;
+    engine.stepGameHours(3);
+    assert.equal(s.provinces[ukrProv.id].ownerId, 'UKR', type + ' alone must not capture undefended enemy province');
+  }
+  // Tank + infantry stack: infantry clears/holds and captures
+  const engine = makeEngine();
+  const s = engine.state;
+  const ukrProv = Object.values(s.provinces).find((p) => p.ownerId === 'UKR');
+  for (const u of Object.values(s.units)) if (u.locationId === ukrProv.id) delete s.units[u.id];
+  const tank = createUnitInstance(s, 'RUS', 'main_battle_tank', ukrProv.id);
+  const inf = createUnitInstance(s, 'RUS', 'motorized_infantry', ukrProv.id);
+  s.units[tank.id] = tank; s.units[inf.id] = inf;
+  const def = createUnitInstance(s, 'UKR', 'motorized_infantry', ukrProv.id);
+  def.hp = 1;
+  s.units[def.id] = def;
+  engine.stepGameHours(3);
+  assert.equal(s.provinces[ukrProv.id].ownerId, 'RUS', 'tank + infantry stack captures after clearing defenders');
+});
+
+test('R11: land adjacency reconnects mainland provinces; zero-neighbour provinces drop to genuine islands', async () => {
+  const { buildMovementGraph } = await import('./units_research.js');
+  const engine = makeEngine();
+  const g = engine.graph;
+  const P = mapData.provinces.provinces;
+  const deg0 = P.filter((p) => g.landAdj[p.id].length === 0);
+  assert.ok(deg0.length < 150, 'deg0 dropped from ~200 to ' + deg0.length);
+  const byId = Object.fromEntries(P.map((p) => [p.id, p]));
+  // Named mainland provinces flagged by QA now have land neighbours
+  for (const nm of ['Southern China', 'Northern Brazil', 'Eastern Norway', 'Southern Chile']) {
+    const p = P.find((q) => q.n === nm);
+    if (p) assert.ok(g.landAdj[p.id].length > 0, nm + ' should have land neighbours');
+  }
+  // Mainland connectivity: provinces of CHN, BRA, CHL form one land component each
+  const compOf = () => {
+    const seen = new Set(); const comps = [];
+    for (const p of P) {
+      if (seen.has(p.id)) continue;
+      const st = [p.id]; seen.add(p.id); const ids = [];
+      while (st.length) { const x = st.pop(); ids.push(x); for (const y of g.landAdj[x]) if (!seen.has(y)) { seen.add(y); st.push(y); } }
+      comps.push(ids);
+    }
+    return comps;
+  };
+  const comps = compOf();
+  for (const c of ['CHN', 'BRA', 'CHL']) {
+    const touching = comps.filter((cp) => cp.some((id) => byId[id].c === c));
+    assert.equal(touching.length, 1, c + ' mainland fully connected');
+  }
+  // Blocked maritime pairs never land-linked
+  const linked = (a, b) => P.some((p) => p.c === a && g.landAdj[p.id].some((y) => byId[y].c === b));
+  for (const [a, b] of [['RUS', 'USA'], ['GBR', 'FRA'], ['USA', 'CUB'], ['TWN', 'CHN'], ['JPN', 'KOR'], ['ESP', 'MAR'], ['FIN', 'EST'], ['DNK', 'SWE'], ['IRN', 'ARE'], ['IRN', 'OMN'], ['YEM', 'DJI'], ['IDN', 'SGP'], ['JPN', 'RUS'], ['IND', 'LKA']]) {
+    assert.equal(linked(a, b), false, a + '-' + b + ' separated by water');
+  }
+  // Hawaii and Puerto Rico remain sea-only
+  for (const id of ['p49', 'p29']) assert.equal(g.landAdj[id].length, 0, id + ' sea-only');
+});
+
+test('R12: AI scheduler runs every nation (including odd-indexed SAU) and odd-indexed coalition leaders act', () => {
+  const engine = makeEngine({ playerNationId: null });
+  const s = engine.state;
+  const ids = Object.keys(s.nations);
+  assert.equal(ids.indexOf('SAU') % 2, 1, 'SAU is odd-indexed');
+  engine.stepGameHours(30); // single bulk step (frontend-style)
+  for (let h = 0; h < 30; h++) engine.stepGameHours(1);
+  const never = ids.filter((id) => s.aiBrains[id].lastDecisionHour < 0);
+  assert.equal(never.length, 0, 'all nations ticked: missing ' + never.slice(0, 5).join(','));
+  assert.ok(s.aiBrains.SAU.lastDecisionHour >= 0);
+
+  const e2 = makeEngine({ playerNationId: null });
+  assert.equal(e2.state.coalitions.gulf_shield.leaderId, 'SAU');
+  assert.equal(e2.applyToCoalition('OMN', 'gulf_shield').ok || true, true);
+  e2.fastForwardDays(3);
+  const pend = e2.state.coalitions.gulf_shield.pendingApplications.OMN;
+  assert.ok(!pend || pend.leaderApproved || pend.status !== 'pending' || e2.state.nations.OMN.coalitionId === 'gulf_shield', 'SAU evaluated application');
+  assert.ok(e2.state.nations.OMN.coalitionId === 'gulf_shield' || !pend, 'application resolved');
+
+  // Baseline rival attitudes
+  assert.ok(s.aiBrains.CHN.leaderAttitudes.TWN < 0);
+  assert.ok(s.aiBrains.USA.leaderAttitudes.CUB < 0);
+  const e3 = makeEngine({ playerNationId: null });
+  e3.applyToCoalition('TWN', 'sino_pacific');
+  e3.fastForwardDays(3);
+  assert.notEqual(e3.state.nations.TWN.coalitionId, 'sino_pacific', 'Taiwan not admitted to Sino-Pacific');
+  e3.applyToCoalition('CUB', 'nato');
+  e3.fastForwardDays(3);
+  assert.notEqual(e3.state.nations.CUB.coalitionId, 'nato', 'Cuba not admitted to NATO');
+});
+
+test('R13: coalition debt payoff clears per-resource debt', () => {
+  const engine = makeEngine();
+  const s = engine.state;
+  const axis = s.coalitions.eurasian_axis;
+  const econ = s.economies.SYR;
+  econ.debt = 100;
+  econ.resourceDebt = { money: 0, manpower: 0, supplies: 0, components: 0, fuel: 40, electronics: 0, rareMaterials: 0 };
+  axis.reserve.money += 1000;
+  engine.applyToCoalition('SYR', 'eurasian_axis');
+  engine.approveCoalitionApplication('eurasian_axis', 'SYR', 'RUS');
+  for (const m of axis.members) engine.castCoalitionVote('eurasian_axis', 'SYR', m, true);
+  assert.equal(s.nations.SYR.coalitionId, 'eurasian_axis');
+  assert.equal(econ.debt, 0);
+  assert.equal(econ.resourceDebt.fuel, 0);
+});

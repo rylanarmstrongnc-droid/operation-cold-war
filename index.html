@@ -1,86 +1,84 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="theme-color" content="#07131f" />
-  <title>Operation Cold War — World Layer</title>
-  <link rel="stylesheet" href="./style.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%230b2a45' stroke='%23d9b45b' stroke-width='2'/><path d='M4 16h24M16 4c5 4 5 20 0 24M16 4c-5 4-5 20 0 24' fill='none' stroke='%23d9b45b' stroke-width='1.5'/></svg>" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Operation Cold War — Global Strategy</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌍</text></svg>">
+<link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <div id="map"></div>
+<div id="map"></div>
 
-  <header id="topbar">
-    <div class="brand">
-      <span class="brand-mark">◈</span>
-      <span class="brand-title">OPERATION COLD WAR</span>
-      <span class="brand-sub">World Layer</span>
+<header id="topHud" aria-label="Command HUD">
+  <div class="hud-row1">
+    <button id="nationBtn" class="hud-pill nation-pill" title="Switch Nation / Roster">
+      <span class="nation-code" id="hudNationCode">USA</span>
+      <span class="nation-sub" id="hudNationSub">Rylan</span>
+    </button>
+    <div class="clock-cluster">
+      <button id="playPauseBtn" class="hud-icon-btn" title="Play / Pause 4x Clock" aria-label="Play or Pause">⏸</button>
+      <div class="clock-readout" id="clockDisplay">Day 1 · 04:00 · 4x</div>
+      <button id="stepBtn" class="hud-step-btn" title="Advance 6 in-game hours">+6h</button>
     </div>
-    <div class="controls">
-      <div class="seg" id="viewSeg" role="tablist" aria-label="Map view">
-        <button data-view="political" class="seg-btn on">Political</button>
-        <button data-view="tactical" class="seg-btn">Tactical</button>
+    <button id="warAlertBtn" class="hud-pill war-pill" title="Active Wars &amp; Global News">
+      <span id="hudWarCount">⚔ 3</span>
+    </button>
+  </div>
+  <div class="hud-row2" id="resStrip" aria-label="National Resources"></div>
+</header>
+
+<div id="orderBanner" class="order-banner hidden" role="status">
+  <span id="orderBannerText">Select destination province</span>
+  <button id="orderCancelBtn" class="btn-danger-sm">Cancel</button>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<section id="sheet" class="sheet collapsed" aria-label="Command Drawer">
+  <div class="sheet-handle-bar" id="sheetHandle" role="button" tabindex="0" aria-label="Collapse drawer">
+    <div class="sheet-pill"></div>
+  </div>
+  <div class="sheet-head">
+    <div class="sheet-head-left">
+      <button id="sheetBackBtn" class="sheet-back hidden" aria-label="Back">← Back</button>
+      <div class="sheet-title-wrap">
+        <h2 id="sheetTitle">Inspector</h2>
+        <div id="sheetSub" class="sheet-sub"></div>
       </div>
-      <div class="toggles" id="toggles">
-        <button data-layer="satellite" class="tog on" title="Satellite imagery">Satellite</button>
-        <button data-layer="provinces" class="tog on" title="Province borders">Provinces</button>
-        <button data-layer="cities" class="tog on" title="Cities &amp; urban districts">Cities</button>
-        <button data-layer="labels" class="tog on" title="Ocean &amp; sea names">Labels</button>
-        <button data-layer="routes" class="tog on" title="Roads, military highways &amp; maritime lanes">Routes</button>
-      </div>
-      <div class="zoomers">
-        <button id="zoomOut" aria-label="Zoom out">−</button>
-        <button id="zoomIn" aria-label="Zoom in">+</button>
-        <button id="zoomReset" aria-label="Reset view">⟳</button>
-        <button id="legendBtn" aria-label="Terrain legend">Legend</button>
-      </div>
     </div>
-  </header>
+    <button id="sheetCloseBtn" class="sheet-close" aria-label="Close">×</button>
+  </div>
+  <div id="sheetBody" class="sheet-body"></div>
+</section>
 
-  <aside id="legend" class="panel">
-    <div class="panel-head"><span>Terrain Legend</span><button class="close" data-close="legend" aria-label="Close legend">×</button></div>
-    <div class="legend-cols"><span></span><span>Move</span><span>Defense</span></div>
-    <ul id="legendList"></ul>
-    <div id="tacLegend" class="tac-legend hidden"><div class="panel-head" style="margin-top:8px"><span>Tactical Demo (USA perspective)</span></div><ul class="tac-list"><li><span class="swatch" style="background:#1f8fff"></span>You (USA)</li><li><span class="swatch" style="background:#5cc8ff"></span>Ally</li><li><span class="swatch" style="background:#e0342f"></span>Enemy</li><li><span class="swatch" style="background:transparent"></span>Neutral (pure satellite)</li></ul><p class="legend-note">Select a country and tap its status button to cycle Neutral → Yours → Ally → Enemy.</p></div>
-    <div class="panel-head" style="margin-top:8px"><span>Routes &amp; Infrastructure</span></div>
-    <ul class="route-legend">
-      <li><span class="rswatch"><svg viewBox="0 0 40 10"><line x1="1" y1="5" x2="39" y2="5" stroke="#2a1d10" stroke-width="4"/><line x1="1" y1="5" x2="39" y2="5" stroke="#fff1cf" stroke-width="2"/></svg></span>Primary trunk road</li>
-      <li><span class="rswatch"><svg viewBox="0 0 40 10"><line x1="1" y1="5" x2="39" y2="5" stroke="#2a1d10" stroke-width="3"/><line x1="1" y1="5" x2="39" y2="5" stroke="#f3e6c8" stroke-width="1.2"/></svg></span>Secondary regional road</li>
-      <li><span class="rswatch"><svg viewBox="0 0 40 10"><line x1="1" y1="5" x2="39" y2="5" stroke="#2a1a02" stroke-width="7"/><line x1="1" y1="5" x2="39" y2="5" stroke="#ffb627" stroke-width="4.5"/><line x1="1" y1="5" x2="39" y2="5" stroke="#fff0b0" stroke-width="1.4"/></svg></span>Military Highway (+50% speed)</li>
-      <li><span class="rswatch"><svg viewBox="0 0 40 10"><line x1="1" y1="5" x2="39" y2="5" stroke="#9fe6ff" stroke-width="2" stroke-dasharray="6 4"/></svg></span>Maritime travel lane</li>
-      <li><span class="rswatch"><svg viewBox="0 0 40 10"><circle cx="20" cy="2.6" r="1.6" fill="none" stroke="#e8fbff" stroke-width="1"/><path d="M20 4.2V9M16.5 5.5h7M15.5 7q1 2.4 4.5 2q3.5 .4 4.5-2" fill="none" stroke="#e8fbff" stroke-width="1"/></svg></span>Port / embarkation point</li>
-    </ul>
-    <p class="legend-note">Move = movement speed multiplier. Defense = combat defense multiplier. Ocean values apply to naval movement.</p>
-  </aside>
+<nav id="bottomNav" class="bottom-nav" aria-label="Primary Controls">
+  <button class="nav-btn" data-tab="map" aria-label="Map Layers and Settings">
+    <span class="nav-ico">🗺</span><span class="nav-lbl">Map</span>
+  </button>
+  <button class="nav-btn" data-tab="forces" aria-label="Military Forces">
+    <span class="nav-ico">⚔</span><span class="nav-lbl">Forces</span>
+  </button>
+  <button class="nav-btn" data-tab="research" aria-label="Research Tree">
+    <span class="nav-ico">🔬</span><span class="nav-lbl">Research</span>
+  </button>
+  <button class="nav-btn" data-tab="coalition" aria-label="Coalitions">
+    <span class="nav-ico">🤝</span><span class="nav-lbl">Coalition</span>
+  </button>
+  <button class="nav-btn" data-tab="un" aria-label="UN Diplomacy and Newspaper">
+    <span class="nav-ico">📰</span><span class="nav-lbl">UN &amp; News</span>
+    <span class="nav-badge hidden" id="unBadge">0</span>
+  </button>
+</nav>
 
-  <section id="inspector" class="panel hidden" aria-live="polite">
-    <button id="inspBack" class="back-btn hidden">← Back</button>
-    <div class="panel-head"><span id="inspKind">Province</span><button class="close" data-close="inspector" aria-label="Close">×</button></div>
-    <h2 id="inspName">—</h2>
-    <div id="inspCountry" class="muted"></div>
-    <div id="inspUrban" class="urban-note hidden"></div>
-    <button id="tacStatus" class="tac-btn hidden" title="Tap to cycle tactical status">Status: Neutral</button>
-    <div class="terrain-row"><span id="inspSwatch" class="swatch"></span><span id="inspTerrain">—</span></div>
-    <div class="stats">
-      <div class="stat"><span class="stat-label">Movement</span><span class="stat-val" id="inspMove">—</span></div>
-      <div class="stat"><span class="stat-label">Defense</span><span class="stat-val" id="inspDef">—</span></div>
-    </div>
-    <div id="hwyBox" class="hwy-box hidden">
-      <div class="hwy-row"><span class="stat-label">Road links</span><span id="hwyLinks" class="hwy-links">—</span></div>
-      <div class="hwy-row"><span class="stat-label">Travel speed</span><span id="hwySpeed" class="hwy-speed">—</span></div>
-      <div id="hwyNote" class="hwy-note"></div>
-      <button id="hwyBtn" class="hwy-btn">Build Military Highway</button>
-    </div>
-    <div class="near"><span class="stat-label">Nearby major cities</span><div id="inspNear">—</div></div>
-    <div id="inspPrompt" class="insp-prompt hidden"></div>
-  </section>
+<div id="loading">
+  <div class="spinner"></div>
+  <div class="loading-title">Operation Cold War</div>
+  <div class="loading-sub" id="loadingSub">Initializing 2026 Global Theater…</div>
+</div>
 
-  <div id="hint">Drag to pan · Pinch or scroll to zoom · Tap a country to select it, then tap a province or city inside it</div>
-  <div id="loading"><div class="spinner"></div><div>Loading world map…</div></div>
-  <div id="coords"></div>
-
-  <script type="module" src="./app.js"></script>
+<script type="module" src="./app.js"></script>
 </body>
 </html>

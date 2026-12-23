@@ -1,17 +1,59 @@
-// Operation Cold War — World Layer (PixiJS 8)
-// Satellite + bathymetry base, translucent political / tactical shading, textured sea zones,
-// localized urban districts, cities, ocean/sea labels, two-step country -> province/city selection.
+// Operation Cold War — Integrated PixiJS 8 Strategy Game (iPhone-First)
 import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Assets, TilingSprite, Matrix }
   from './vendor/pixi.min.mjs';
+import {
+  createEngine,
+  RESEARCH_TREE,
+  UNIT_CATALOG,
+  BUILDING_SPECS,
+  RESOURCE_TYPES,
+  MILITARY_HIGHWAY_SPEED_MULTIPLIER,
+  CITY_ANNEXATION_HOURS,
+  areAtWar,
+  areAllies,
+} from './engine/index.js';
 
-const state = {
-  view: 'political', // 'political' | 'tactical'
-  layers: { satellite: true, provinces: true, cities: true, labels: true, routes: true },
-  highways: new Set(), // province ids with a built Military Highway
-  selected: null, // { level: 'country'|'province'|'city'|'sea', ... }
+const SAVE_KEY = 'ocw.save.v1';
+
+const LEADER_ROSTER = {
+  USA: { commander: 'Rylan', role: 'Human Commander', badge: 'YOU' },
+  RUS: { commander: 'Grok Bot', role: 'AI Great Power', badge: 'BOT' },
+  CHN: { commander: 'Cold War Engine', role: 'AI Great Power', badge: 'ENG' },
+  IND: { commander: 'Cold War QA', role: 'AI Great Power', badge: 'QA' },
 };
 
-// ---------------- procedural tileable textures ----------------
+const RES_META = [
+  { key: 'money', ico: '💰', abbr: '$' },
+  { key: 'manpower', ico: '👥', abbr: 'MP' },
+  { key: 'supplies', ico: '📦', abbr: 'SUP' },
+  { key: 'components', ico: '⚙', abbr: 'CMP' },
+  { key: 'fuel', ico: '⛽', abbr: 'FUL' },
+  { key: 'electronics', ico: '⚡', abbr: 'ELC' },
+  { key: 'rareMaterials', ico: '💎', abbr: 'RAR' },
+];
+
+const DOMAIN_ICO = { land: '🪖', air: '✈', naval: '⚓', missile: '🚀' };
+const CAT_LABELS = { infantry: 'Infantry', armor: 'Armor', support: 'Support', air: 'Air', naval: 'Naval', missiles: 'Missiles' };
+
+const TACTICAL = {
+  you:   { fill: '#1f8fff', city: '#073a80', label: 'Yours' },
+  ally:  { fill: '#2f7fe0', city: '#0f3566', label: 'Ally' },
+  enemy: { fill: '#e0342f', city: '#6e100e', label: 'Enemy' },
+};
+
+const state = {
+  view: 'political',
+  layers: { satellite: true, provinces: true, cities: true, labels: true, routes: true },
+  highways: new Set(),
+  selected: null,
+  activeTab: null,
+  researchCat: 'infantry',
+  unSubTab: 'news',
+  playerNationId: 'USA',
+  orderMode: null,
+  unreadNews: 0,
+};
+
 function makeCanvas(size) {
   const c = document.createElement('canvas');
   c.width = size; c.height = size;
@@ -21,93 +63,63 @@ function rng(seed) {
   let s = seed >>> 0;
   return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
 }
-// draw a shape at (x,y) and at wrapped offsets so the tile is seamless
 function wrapped(size, x, y, fn) {
   for (const dx of [-size, 0, size]) for (const dy of [-size, 0, size]) {
     const px = x + dx, py = y + dy;
     if (px > -40 && px < size + 40 && py > -40 && py < size + 40) fn(px, py);
   }
 }
-
 function texMountains() {
-  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
-  const r = rng(11);
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d'), r = rng(11);
   for (let i = 0; i < 26; i++) {
     const x = r() * S, y = r() * S, w = 9 + r() * 12, h = 7 + r() * 9;
     wrapped(S, x, y, (px, py) => {
-      // shadowed right face
       g.fillStyle = 'rgba(20,14,8,0.30)';
       g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w * 0.55, py + h * 0.5); g.lineTo(px, py + h * 0.5); g.closePath(); g.fill();
-      // lit left face
       g.fillStyle = 'rgba(255,248,230,0.22)';
       g.beginPath(); g.moveTo(px, py - h); g.lineTo(px - w * 0.55, py + h * 0.5); g.lineTo(px, py + h * 0.5); g.closePath(); g.fill();
-      // ridge outline
       g.strokeStyle = 'rgba(30,22,14,0.55)'; g.lineWidth = 1.1;
       g.beginPath(); g.moveTo(px - w * 0.55, py + h * 0.5); g.lineTo(px, py - h); g.lineTo(px + w * 0.55, py + h * 0.5); g.stroke();
-      // snow cap hint
-      g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 0.8;
-      g.beginPath(); g.moveTo(px - w * 0.12, py - h * 0.62); g.lineTo(px, py - h); g.lineTo(px + w * 0.12, py - h * 0.62); g.stroke();
     });
   }
   return c;
 }
 function texForests() {
-  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
-  const r = rng(23);
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d'), r = rng(23);
   for (let i = 0; i < 150; i++) {
     const x = r() * S, y = r() * S, rad = 2.2 + r() * 2.6;
     wrapped(S, x, y, (px, py) => {
-      g.fillStyle = 'rgba(4,22,8,0.38)';
-      g.beginPath(); g.arc(px + 0.8, py + 0.9, rad, 0, Math.PI * 2); g.fill();
-      g.fillStyle = 'rgba(120,190,90,0.30)';
-      g.beginPath(); g.arc(px, py, rad * 0.85, 0, Math.PI * 2); g.fill();
-      g.fillStyle = 'rgba(190,230,150,0.22)';
-      g.beginPath(); g.arc(px - rad * 0.3, py - rad * 0.3, rad * 0.35, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(4,22,8,0.38)'; g.beginPath(); g.arc(px + 0.8, py + 0.9, rad, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(120,190,90,0.30)'; g.beginPath(); g.arc(px, py, rad * 0.85, 0, Math.PI * 2); g.fill();
     });
   }
   return c;
 }
 function texDeserts() {
-  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
-  const r = rng(37);
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d'), r = rng(37);
   for (let k = -2; k < 8; k++) {
     const y0 = k * 20;
     for (const [off, style, lw] of [[0, 'rgba(90,60,20,0.30)', 1.3], [-3, 'rgba(255,245,210,0.28)', 1.0]]) {
-      g.strokeStyle = style; g.lineWidth = lw;
-      g.beginPath();
+      g.strokeStyle = style; g.lineWidth = lw; g.beginPath();
       for (let x = -4; x <= S + 4; x += 4) {
-        const y = y0 + off + Math.sin((x / S) * Math.PI * 4 + k) * 5 + Math.sin((x / S) * Math.PI * 2) * 2;
+        const y = y0 + off + Math.sin((x / S) * Math.PI * 4 + k) * 5;
         if (x === -4) g.moveTo(x, y); else g.lineTo(x, y);
       }
       g.stroke();
     }
   }
-  for (let i = 0; i < 420; i++) {
+  for (let i = 0; i < 360; i++) {
     g.fillStyle = r() > 0.5 ? 'rgba(80,55,20,0.22)' : 'rgba(255,250,225,0.22)';
     g.fillRect(r() * S, r() * S, 1, 1);
   }
   return c;
 }
 function texPlains() {
-  const S = 128, c = makeCanvas(S), g = c.getContext('2d');
-  const r = rng(53);
-  // subtle contour lines
-  for (let k = 0; k < 4; k++) {
-    g.strokeStyle = 'rgba(20,40,10,0.16)'; g.lineWidth = 1;
-    g.beginPath();
-    const cx = r() * S, cy = r() * S;
-    for (let a = 0; a <= Math.PI * 2 + 0.1; a += 0.2) {
-      const rad = 14 + k * 7 + Math.sin(a * 3 + k) * 3;
-      const x = cx + Math.cos(a) * rad * 1.4, y = cy + Math.sin(a) * rad;
-      if (a === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    for (const dx of [-S, 0, S]) { g.save(); g.translate(dx, 0); g.stroke(); g.restore(); }
-  }
-  for (let i = 0; i < 260; i++) {
+  const S = 128, c = makeCanvas(S), g = c.getContext('2d'), r = rng(53);
+  for (let i = 0; i < 240; i++) {
     const x = r() * S, y = r() * S;
     g.strokeStyle = r() > 0.5 ? 'rgba(230,255,190,0.20)' : 'rgba(15,35,8,0.20)';
-    g.lineWidth = 1;
-    g.beginPath(); g.moveTo(x, y); g.lineTo(x + 1.5, y - 3); g.stroke();
+    g.lineWidth = 1; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 1.5, y - 3); g.stroke();
   }
   return c;
 }
@@ -115,14 +127,10 @@ function texShallow() {
   const S = 128, c = makeCanvas(S), g = c.getContext('2d');
   g.strokeStyle = 'rgba(210,245,255,0.30)'; g.lineWidth = 1.1;
   for (let k = -1; k < 9; k++) {
-    const y0 = k * 16;
-    g.beginPath();
+    const y0 = k * 16; g.beginPath();
     for (let x = -8; x <= S + 8; x += 2) {
       const y = y0 + Math.sin((x / S) * Math.PI * 4) * 3;
-      if (x === -8) g.moveTo(x, y); else {
-        // small wave crests
-        g.quadraticCurveTo(x - 1, y - 2.2, x, y);
-      }
+      if (x === -8) g.moveTo(x, y); else g.quadraticCurveTo(x - 1, y - 2.2, x, y);
     }
     g.stroke();
   }
@@ -135,60 +143,141 @@ function texDeep() {
     g.beginPath(); g.moveTo(k, 0); g.lineTo(k, S); g.stroke();
     g.beginPath(); g.moveTo(0, k); g.lineTo(S, k); g.stroke();
   }
-  // bathymetric contour arcs
-  g.strokeStyle = 'rgba(90,150,200,0.14)';
-  for (let k = 0; k < 3; k++) {
-    g.beginPath(); g.arc(64, 64, 18 + k * 14, 0.3, 2.6); g.stroke();
-  }
   return c;
 }
 function texUrban() {
-  const S = 64, c = makeCanvas(S), g = c.getContext('2d');
-  const r = rng(71);
-  // city blocks
+  const S = 64, c = makeCanvas(S), g = c.getContext('2d'), r = rng(71);
   for (let y = 0; y < S; y += 8) for (let x = 0; x < S; x += 8) {
-    const v = r();
-    g.fillStyle = v > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.20)';
+    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.20)';
     g.fillRect(x + 1.5, y + 1.5, 5, 5);
   }
-  // streets
   g.strokeStyle = 'rgba(255,255,255,0.34)'; g.lineWidth = 1;
   for (let k = 0; k <= S; k += 8) {
     g.beginPath(); g.moveTo(k + 0.5, 0); g.lineTo(k + 0.5, S); g.stroke();
     g.beginPath(); g.moveTo(0, k + 0.5); g.lineTo(S, k + 0.5); g.stroke();
   }
-  // diagonal avenue
-  g.strokeStyle = 'rgba(255,240,200,0.30)'; g.lineWidth = 1.6;
-  g.beginPath(); g.moveTo(0, S); g.lineTo(S, 0); g.stroke();
   return c;
 }
-
 function tileTexture(canvas) {
   const t = Texture.from(canvas);
   t.source.addressMode = 'repeat';
   return t;
 }
 
-// ---------------- colour helpers ----------------
-const hex = (c) => parseInt(c.replace('#', ''), 16);
-function shade(h, f) { // f<1 darken, f>1 lighten toward white
+const hex = (c) => parseInt((c || '#556677').replace('#', ''), 16);
+function shade(h, f) {
   const n = hex(h);
   let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
   if (f <= 1) { r *= f; g *= f; b *= f; } else { const k = f - 1; r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k; }
   return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
 }
+function fmtNum(v) {
+  if (v === undefined || v === null || Number.isNaN(v)) return '0';
+  const a = Math.abs(v);
+  if (a >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+  if (a >= 1e3) return (v / 1e3).toFixed(1) + 'k';
+  return Math.round(v).toLocaleString();
+}
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+function fmtCost(cost) {
+  if (!cost) return 'Free';
+  return Object.entries(cost).map(([k, v]) => {
+    const m = RES_META.find((r) => r.key === k);
+    return (m ? m.ico : '') + fmtNum(v);
+  }).join(' ');
+}
 
-const TACTICAL = {
-  you:   { fill: '#1f8fff', city: '#073a80', label: 'Yours' },
-  ally:  { fill: '#2f7fe0', city: '#0f3566', label: 'Ally' },
-  enemy: { fill: '#e0342f', city: '#6e100e', label: 'Enemy' },
-};
-const NATO = ['CAN','GBR','FRA','DEU','ITA','ESP','PRT','NLD','BEL','LUX','DNK','NOR','ISL','POL','CZE','SVK','HUN',
-  'ROU','BGR','GRC','TUR','HRV','SVN','ALB','MNE','MKD','EST','LVA','LTU','FIN','SWE'];
-const KEY_ALLIES = ['JPN','KOR','AUS','NZL','PHL','ISR'];
-const ADVERSARIES = ['RUS','BLR','PRK','IRN','SYR'];
+// ---------------- 4-Leader WW3 Launch Council Day-1 Startup ----------------
+function applyLaunchCouncilStartup(engine) {
+  try { engine.triggerEscalation('israel_me'); } catch (_) {}
 
+  const statements = [
+    {
+      senderId: 'RUS',
+      headline: 'Moscow Condemns Persian Gulf Escalation, Warns NATO on Eastern Europe Red Lines',
+      subject: 'Official Statement — Kremlin (Grok Bot)',
+      body: "Moscow condemns Washington's widening military campaign in the Persian Gulf and warns that NATO's continued involvement in Eastern Europe crosses red lines that will not go unanswered. Russia is reinforcing its western strategic defenses, deepening energy and security coordination with Eurasian partners, and will protect its sovereign borders and allies without hesitation.",
+      nationsInvolved: ['RUS', 'USA', 'UKR', 'IRN'],
+    },
+    {
+      senderId: 'CHN',
+      headline: 'Beijing Warns Against Reckless Escalations, Signals PLA Readiness in Taiwan Strait',
+      subject: 'Official Statement — Beijing (Cold War Engine)',
+      body: "Beijing urges all parties in the Persian Gulf and Eastern Europe to halt reckless escalations that threaten global energy corridors and economic stability. At the same time, China will not tolerate external interference in its core sovereign interests or provocative naval deployments near the Taiwan Strait and South China Sea. The People's Liberation Army stands ready to safeguard our territorial integrity and maritime lifelines by any necessary means.",
+      nationsInvolved: ['CHN', 'USA', 'TWN', 'IRN'],
+    },
+    {
+      senderId: 'IND',
+      headline: 'New Delhi Calls for De-Escalation and Open Hormuz Shipping Lanes Under Strategic Autonomy',
+      subject: 'Official Statement — New Delhi (Cold War QA)',
+      body: "India urges immediate de-escalation in Eastern Europe and the Persian Gulf and calls on all powers to keep vital Indian Ocean and Strait of Hormuz shipping lanes open. Guided by strategic autonomy, New Delhi will not be drawn into bloc rivalries, yet our armed forces stand fully ready to safeguard India's borders, citizens, and energy lifelines.",
+      nationsInvolved: ['IND', 'IRN', 'RUS', 'USA'],
+    },
+  ];
+  for (const st of statements) {
+    engine.publishArticle({
+      category: 'diplomacy',
+      headline: st.headline,
+      body: st.body,
+      nationsInvolved: st.nationsInvolved,
+      severity: 'high',
+    });
+    engine.postUNMessage({
+      senderId: st.senderId,
+      scope: 'public',
+      subject: st.subject,
+      body: st.body,
+    });
+  }
+
+  const landAdj = engine.graph?.landAdj || {};
+  const provs = engine.state.provinces;
+  const cities = Object.values(engine.state.cities);
+  const units = Object.values(engine.state.units);
+
+  // RUS: press Ukraine front + western Military Highway + airbase prep + research
+  const ukrProvs = Object.values(provs).filter((p) => p.ownerId === 'UKR');
+  const rusProvsNearUkr = Object.values(provs).filter((p) => p.ownerId === 'RUS' && (landAdj[p.id] || []).some((n) => provs[n]?.ownerId === 'UKR'));
+  if (rusProvsNearUkr.length) engine.buildMilitaryHighway('RUS', rusProvsNearUkr[0].id);
+  const rusLandUnits = units.filter((u) => u.ownerId === 'RUS' && u.domain === 'land');
+  if (rusLandUnits.length && ukrProvs.length) {
+    const targetUkr = ukrProvs[0].id;
+    for (const u of rusLandUnits.slice(0, 2)) engine.moveUnit(u.id, targetUkr);
+  }
+  const rusCities = cities.filter((c) => c.nationId === 'RUS');
+  if (rusCities.length) engine.upgradeBuilding('RUS', rusCities[0].id, 'airbase');
+  engine.startResearch('RUS', 'arm_recon');
+
+  // CHN: coastal Fujian/Guangdong mobilization + L2 airbase upgrade + naval/air research
+  const chnCities = cities.filter((c) => c.nationId === 'CHN');
+  const chnCoastal = chnCities.find((c) => /guangzhou|shenzhen|fuzhou|xiamen|shanghai|hong kong/i.test(c.name)) || chnCities[0];
+  if (chnCoastal) {
+    if (!chnCoastal.mobilized) engine.mobilizeCity('CHN', chnCoastal.id);
+    engine.upgradeBuilding('CHN', chnCoastal.id, 'airbase');
+    engine.queueUnit('CHN', chnCoastal.id, 'motorized_infantry');
+  }
+  engine.startResearch('CHN', 'nav_corvette');
+  engine.startResearch('CHN', 'air_fighter_gen4');
+
+  // IND: border fortification + domestic research/industrial posture
+  const indCities = cities.filter((c) => c.nationId === 'IND');
+  if (indCities.length) {
+    engine.upgradeBuilding('IND', indCities[0].id, 'bunkers');
+    if (indCities[1]) engine.upgradeBuilding('IND', indCities[1].id, 'armsIndustry');
+  }
+  const indProvs = Object.values(provs).filter((p) => p.ownerId === 'IND');
+  if (indProvs.length) engine.buildMilitaryHighway('IND', indProvs[0].id);
+  engine.startResearch('IND', 'sup_artillery');
+
+  // Tick 4 in-game hours (1 real hour at 4x) so match is underway on Day 1
+  engine.stepGameHours(4);
+}
+
+// ---------------- main ----------------
 async function main() {
+  const loadingSub = document.getElementById('loadingSub');
   const app = new Application();
   await app.init({
     resizeTo: window,
@@ -199,14 +288,41 @@ async function main() {
   });
   document.getElementById('map').appendChild(app.canvas);
 
-  const [provData, countryData, cityData, oceanData, urbanData, satTex, ...extraData] = await Promise.all([
+  if (loadingSub) loadingSub.textContent = 'Loading world map & routes…';
+  const [provData, countryData, cityData, oceanData, urbanData, satTex, seaData, routeData] = await Promise.all([
     ...['./data/provinces.json', './data/countries.json', './data/cities.json', './data/ocean.json', './data/urban.json']
       .map((u) => fetch(u).then((r) => { if (!r.ok) throw new Error('Failed to load ' + u); return r.json(); })),
     Assets.load('./data/world_satellite.webp'),
     fetch('./data/sea_labels.json').then((r) => { if (!r.ok) throw new Error('Failed to load sea labels'); return r.json(); }),
     fetch('./data/routes.json').then((r) => { if (!r.ok) throw new Error('Failed to load routes'); return r.json(); }),
   ]);
-  const [seaData, routeData] = extraData;
+
+  if (loadingSub) loadingSub.textContent = 'Booting 2026 Cold War simulation…';
+  const mapBundle = { countries: countryData, provinces: provData, cities: cityData, ocean: oceanData, routes: routeData };
+
+  let engine = createEngine(mapBundle, { playerNationId: 'USA', seed: 2026 });
+  let loadedFromSave = false;
+  try {
+    const saved = localStorage.getItem(SAVE_KEY);
+    if (saved) {
+      engine.deserialize(saved);
+      if (engine.playerNationId) state.playerNationId = engine.playerNationId;
+      loadedFromSave = true;
+    }
+  } catch (e) {
+    console.warn('Could not restore saved match, starting fresh:', e);
+  }
+  if (!loadedFromSave) {
+    applyLaunchCouncilStartup(engine);
+    try { localStorage.setItem(SAVE_KEY, engine.serialize()); } catch (_) {}
+  }
+
+  function saveGame() {
+    try {
+      engine.playerNationId = state.playerNationId;
+      localStorage.setItem(SAVE_KEY, engine.serialize());
+    } catch (_) {}
+  }
 
   const meta = provData.meta;
   const TERRAINS = meta.terrains;
@@ -222,17 +338,9 @@ async function main() {
   for (const c of countries) countryById[c.c] = c;
   const provById = {};
   for (const p of provinces) provById[p.id] = p;
+  const zoneById = {};
+  for (const z of zones) zoneById[z.id] = z;
 
-  // tactical demo status
-  const tactical = {};
-  for (const c of countries) tactical[c.c] = 'neutral';
-  tactical.USA = 'you';
-  for (const a of [...NATO, ...KEY_ALLIES]) if (a in tactical) tactical[a] = 'ally';
-  for (const a of ADVERSARIES) if (a in tactical) tactical[a] = 'enemy';
-  // US territories follow the USA
-  for (const t of ['PRI', 'GUM', 'VIR', 'ASM', 'MNP']) if (t in tactical) tactical[t] = 'you';
-
-  // textures
   const TX = {
     mountains: tileTexture(texMountains()),
     forests: tileTexture(texForests()),
@@ -250,7 +358,7 @@ async function main() {
   const gBackdrop = new Graphics();
   const satSprite = new Sprite(satTex);
   satSprite.width = MAP_W; satSprite.height = MAP_H;
-  const gFallbackLand = new Graphics(); // flat terrain colours if satellite is toggled off
+  const gFallbackLand = new Graphics();
   const shallowMask = new Graphics();
   const deepMask = new Graphics();
   const shallowTex = new TilingSprite({ texture: TX.shallow_ocean, width: MAP_W, height: MAP_H });
@@ -264,7 +372,6 @@ async function main() {
   const gCountryBorders = new Graphics();
   const gCoast = new Graphics();
   const urbanLayer = new Container();
-  const gHighlight = new Graphics();
   const laneLayer = new Container();
   const gLanes = new Graphics();
   const gLanePorts = new Graphics();
@@ -279,15 +386,20 @@ async function main() {
   const gHwyCore = new Graphics();
   const gHwyCenter = new Graphics();
   highwayLayer.addChild(gHwyCasing, gHwyCore, gHwyCenter);
+  const gHighlight = new Graphics();
   const cityLayer = new Container();
-  const seaLabelLayer = new Container();
   const gSelCountry = new Graphics();
+  const warPulseLayer = new Container();
+  const unitLayer = new Container();
+  const seaLabelLayer = new Container();
   const selLabelLayer = new Container();
 
-  world.addChild(gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
-    landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, laneLayer, urbanLayer,
-    roadLayer, highwayLayer, gHighlight,
-    cityLayer, gSelCountry, seaLabelLayer, selLabelLayer);
+  world.addChild(
+    gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
+    landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, laneLayer,
+    urbanLayer, roadLayer, highwayLayer, gHighlight, cityLayer, gSelCountry,
+    warPulseLayer, unitLayer, seaLabelLayer, selLabelLayer
+  );
 
   function tracePolys(g, polys) {
     for (const poly of polys) {
@@ -311,7 +423,6 @@ async function main() {
 
   gBackdrop.rect(-MAP_W, -MAP_H, MAP_W * 3, MAP_H * 3).fill({ color: 0x06203a });
 
-  // sea zone masks + translucent styling
   for (const z of zones) tracePolys(shallowMask, z.t === 'shallow_ocean' ? z.p : []);
   shallowMask.fill({ color: 0xffffff });
   for (const z of zones) tracePolys(deepMask, z.t === 'deep_ocean' ? z.p : []);
@@ -321,17 +432,13 @@ async function main() {
   shallowTex.alpha = 0.55;
   deepTex.alpha = 0.45;
   world.addChild(shallowMask, deepMask);
-  shallowMask.renderable = true; deepMask.renderable = true;
   shallowMask.alpha = 0.001; deepMask.alpha = 0.001;
 
-  for (const z of zones) {
-    if (z.t === 'shallow_ocean') { tracePolys(gShallowTint, z.p); }
-  }
+  for (const z of zones) if (z.t === 'shallow_ocean') tracePolys(gShallowTint, z.p);
   gShallowTint.fill({ color: 0x7fe3ff, alpha: 0.07 });
   for (const z of zones) traceOuter(gZoneLines, z.p);
   gZoneLines.stroke({ color: 0x9fdcff, width: 1, alpha: 0.13, pixelLine: true });
 
-  // land terrain pattern overlays (subtle, so the satellite imagery stays readable)
   const PATTERN_ALPHA = { mountains: 0.55, forests: 0.5, deserts: 0.45, plains: 0.35 };
   const patternSprites = [];
   for (const t of ['plains', 'forests', 'deserts', 'mountains']) {
@@ -353,23 +460,40 @@ async function main() {
     for (const p of provinces) { tracePolys(gFallbackLand, p.p); gFallbackLand.fill({ color: hex(TERRAINS[p.t].color) }); }
   }
 
-  // political / tactical shading per country
-  function countryShade(c) {
-    if (state.view === 'political') return { fill: hex(c.col), alpha: 0.62, city: hex(c.dark) };
-    const st = tactical[c.c] || 'neutral';
+  let overlay = engine.getMapOverlayState();
+
+  function stanceOf(nationId) {
+    if (!nationId) return 'neutral';
+    if (nationId === state.playerNationId) return 'you';
+    if (areAtWar(engine.state, state.playerNationId, nationId)) return 'enemy';
+    if (areAllies(engine.state, state.playerNationId, nationId)) return 'ally';
+    return 'neutral';
+  }
+
+  function ownerShade(ownerId) {
+    const c = countryById[ownerId];
+    if (state.view === 'political') {
+      return { fill: hex(c ? c.col : '#556677'), alpha: 0.62, city: hex(c ? c.dark : '#2a2f38') };
+    }
+    const st = stanceOf(ownerId);
     if (st === 'neutral') return null;
     const t = TACTICAL[st];
-    return { fill: hex(t.fill), alpha: st === 'you' ? 0.50 : 0.46, city: hex(t.city) };
+    return { fill: hex(t.fill), alpha: st === 'you' ? 0.52 : 0.46, city: hex(t.city) };
   }
 
   function drawPolitical() {
     gPolitical.clear();
     gPolitical.blendMode = state.view === 'political' ? 'color' : 'normal';
-    for (const c of countries) {
-      if (!c.p) continue;
-      const s = countryShade(c);
+    const owners = overlay.provinceOwners || {};
+    const byOwner = {};
+    for (const p of provinces) {
+      const own = owners[p.id] || p.c;
+      (byOwner[own] ||= []).push(p);
+    }
+    for (const [own, list] of Object.entries(byOwner)) {
+      const s = ownerShade(own);
       if (!s) continue;
-      tracePolys(gPolitical, c.p);
+      for (const p of list) tracePolys(gPolitical, p.p);
       gPolitical.fill({ color: s.fill, alpha: s.alpha });
     }
   }
@@ -409,24 +533,23 @@ async function main() {
     gCoast.stroke({ color: 0xd6f4ff, width: 1.4, alpha: 0.8, pixelLine: true });
   }
 
-  // ---------- urban districts ----------
+  // QA perf fix: urban districts built ONCE (never rebuilt per pan/zoom frame)
   const urbanTexMatrix = new Matrix();
-  function drawUrban() {
+  function buildUrbanOnce() {
     urbanLayer.removeChildren().forEach((ch) => ch.destroy());
     for (const d of districts) {
       const c = countryById[d.c];
       if (!c) continue;
-      const s = countryShade(c);
+      const s = ownerShade(d.c);
       const gFill = new Graphics();
       tracePolys(gFill, d.g);
-      if (s) gFill.fill({ color: s.city, alpha: 0.86 });
-      else gFill.fill({ color: 0x2a2f38, alpha: 0.62 });
+      gFill.fill({ color: s ? s.city : 0x2a2f38, alpha: s ? 0.84 : 0.62 });
       const gTex = new Graphics();
       tracePolys(gTex, d.g);
-      gTex.fill({ texture: TX.urban, matrix: urbanTexMatrix, alpha: 0.75 });
+      gTex.fill({ texture: TX.urban, matrix: urbanTexMatrix, alpha: 0.65 });
       const gEdge = new Graphics();
       tracePolys(gEdge, d.g);
-      gEdge.stroke({ color: s ? shade(c.col, 1.55) : 0xe8e8e8, width: 1.2, alpha: 0.9, pixelLine: true });
+      gEdge.stroke({ color: s ? shade(c.col, 1.55) : 0xe8e8e8, width: 1.2, alpha: 0.85, pixelLine: true });
       urbanLayer.addChild(gFill, gTex, gEdge);
     }
   }
@@ -437,33 +560,112 @@ async function main() {
   drawCountryBorders();
   drawCoast();
   drawPolitical();
-  drawUrban();
+  buildUrbanOnce();
 
-  // ---------- cities ----------
   const cityMarkers = [];
   for (const c of cities) {
     const g = new Graphics();
     if (c.cap) {
-      g.star(0, 0, 5, 5.2, 2.4).fill({ color: 0xffd45a }).stroke({ color: 0x1a1206, width: 1, pixelLine: true });
+      g.star(0, 0, 5, 5.0, 2.3).fill({ color: 0xffd45a }).stroke({ color: 0x1a1206, width: 1, pixelLine: true });
     } else {
-      g.circle(0, 0, 2.8).fill({ color: 0xf4f7fa }).stroke({ color: 0x0b1420, width: 1, pixelLine: true });
+      g.circle(0, 0, 2.5).fill({ color: 0xf4f7fa }).stroke({ color: 0x0b1420, width: 1, pixelLine: true });
     }
     g.position.set(c.x, c.y);
     cityLayer.addChild(g);
     cityMarkers.push({ g, c });
   }
 
-  // ---------- ocean / sea labels (the only always-on map text) ----------
+  const unitBadges = [];
+  const warPulses = [];
+  const unitTextStyle = new TextStyle({
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    fontSize: 18, fontWeight: '800', fill: '#ffffff',
+  });
+
+  function rebuildUnitAndWarLayers() {
+    unitLayer.removeChildren().forEach((ch) => ch.destroy({ children: true }));
+    unitBadges.length = 0;
+    warPulseLayer.removeChildren().forEach((ch) => ch.destroy());
+    warPulses.length = 0;
+
+    const groups = new Map();
+    for (const u of overlay.units || []) {
+      if (u.hp <= 0) continue;
+      const key = u.locationId + '|' + u.ownerId;
+      let grp = groups.get(key);
+      if (!grp) {
+        const prov = provById[u.locationId];
+        const sz = zoneById[u.locationId];
+        const x = prov ? prov.x : (sz ? sz.x : u.x);
+        const y = prov ? prov.y : (sz ? sz.y : u.y);
+        if (x === undefined || y === undefined) continue;
+        grp = { locationId: u.locationId, ownerId: u.ownerId, x, y, units: [] };
+        groups.set(key, grp);
+      }
+      grp.units.push(u);
+    }
+
+    const stacksByLoc = new Map();
+    for (const grp of groups.values()) {
+      const list = stacksByLoc.get(grp.locationId) || [];
+      list.push(grp);
+      stacksByLoc.set(grp.locationId, list);
+    }
+
+    for (const [locId, list] of stacksByLoc.entries()) {
+      list.forEach((grp, idx) => {
+        const st = stanceOf(grp.ownerId);
+        const bgCol = st === 'you' ? 0x1a75e8 : st === 'ally' ? 0x189e77 : st === 'enemy' ? 0xd9303e : 0x3b4a5e;
+        const borderCol = st === 'you' ? 0x9cd3ff : st === 'ally' ? 0x8ef5d4 : st === 'enemy' ? 0xffa6ae : 0xc0cfe0;
+        const dom = grp.units[0]?.domain || 'land';
+        const ico = DOMAIN_ICO[dom] || '🪖';
+
+        const c = new Container();
+        const ox = list.length > 1 ? (idx === 0 ? -9 : 9) : 0;
+        const oy = -8;
+        c.position.set(grp.x + ox, grp.y + oy);
+
+        const bg = new Graphics();
+        bg.roundRect(-15, -9, 30, 18, 6).fill({ color: bgCol, alpha: 0.92 }).stroke({ color: borderCol, width: 1.5 });
+        const lbl = new Text({ text: ico + String(grp.units.length), style: unitTextStyle });
+        lbl.anchor.set(0.5);
+        lbl.scale.set(0.50);
+        c.addChild(bg, lbl);
+        unitLayer.addChild(c);
+        unitBadges.push({ c, grp, st });
+      });
+
+      if (list.length > 1) {
+        const g = new Graphics();
+        g.position.set(list[0].x, list[0].y);
+        warPulseLayer.addChild(g);
+        warPulses.push({ g, x: list[0].x, y: list[0].y, phase: Math.random() * Math.PI * 2 });
+      }
+    }
+
+    const activeWarNations = new Set();
+    for (const w of overlay.activeWars || []) {
+      activeWarNations.add(w.aggressorId);
+      activeWarNations.add(w.defenderId);
+    }
+    for (const city of overlay.cities || []) {
+      if (city.isCapital && activeWarNations.has(city.nationId) && ['UKR', 'IRN', 'ISR', 'LBN', 'SYR'].includes(city.nationId)) {
+        const g = new Graphics();
+        g.position.set(city.x, city.y);
+        warPulseLayer.addChild(g);
+        warPulses.push({ g, x: city.x, y: city.y, phase: Math.random() * Math.PI * 2 });
+      }
+    }
+  }
+
   const seaStyles = [0, 1, 2, 3].map((tier) => new TextStyle({
     fontFamily: 'Georgia, "Times New Roman", serif',
-    fontStyle: 'italic',
-    fontSize: 30,
-    fontWeight: tier === 0 ? '600' : '400',
+    fontStyle: 'italic', fontSize: 30, fontWeight: tier === 0 ? '600' : '400',
     fill: tier === 0 ? '#d4ecff' : '#c2e2f6',
     letterSpacing: tier === 0 ? 7 : tier === 1 ? 3 : 1.5,
     stroke: { color: '#031a30', width: 4, join: 'round', alpha: 0.75 },
   }));
-  const SEA_PX = [19, 14, 12.5, 11]; // on-screen font size per tier
+  const SEA_PX = [19, 14, 12.5, 11];
   const seaLabels = [];
   for (const L of seaData.labels) {
     const t = new Text({ text: L.t === 0 ? L.n.toUpperCase() : L.n, style: seaStyles[L.t] });
@@ -474,17 +676,14 @@ async function main() {
     seaLabels.push({ t, L });
   }
 
-  // ---------- temporary selection labels (country / province / city / sea) ----------
   const selCountryStyle = new TextStyle({
     fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 32, fontWeight: '700',
     fill: '#fff6dc', letterSpacing: 2.5,
     stroke: { color: '#050b12', width: 6, join: 'round' },
-    dropShadow: { color: '#000000', alpha: 0.7, blur: 3, distance: 1 },
   });
   const selDetailStyle = new TextStyle({
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', fontSize: 26, fontWeight: '700',
     fill: '#ffffff', stroke: { color: '#050b12', width: 5, join: 'round' },
-    dropShadow: { color: '#000000', alpha: 0.6, blur: 2, distance: 1 },
   });
   const selSeaStyle = new TextStyle({
     fontFamily: 'Georgia, "Times New Roman", serif', fontStyle: 'italic', fontSize: 28, fontWeight: '600',
@@ -498,18 +697,29 @@ async function main() {
   selDetailLabel.visible = false;
   selLabelLayer.addChild(selCountryLabel, selDetailLabel);
 
-  // ---------- roads, military highways, maritime lanes & ports ----------
-  const HW_KEY = 'ocw.militaryHighways.v1';
-  const HIGHWAY_BONUS = (routeData.meta && routeData.meta.highwayBonus) || 1.5;
-  try {
-    const saved = JSON.parse(localStorage.getItem(HW_KEY) || '[]');
-    if (Array.isArray(saved)) for (const id of saved) if (provById[id]) state.highways.add(id);
-  } catch (_) {}
-  function saveHighways() {
-    try { localStorage.setItem(HW_KEY, JSON.stringify([...state.highways])); } catch (_) {}
+  function cleanPts(pts) {
+    if (!pts || pts.length < 2) return pts || [];
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const prev = out[out.length - 1];
+      const cur = pts[i];
+      if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) < 0.35) continue;
+      if (out.length >= 2) {
+        const pp = out[out.length - 2];
+        const v1x = prev[0] - pp[0], v1y = prev[1] - pp[1];
+        const v2x = cur[0] - prev[0], v2y = cur[1] - prev[1];
+        const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+        if (l1 > 1e-4 && l2 > 1e-4) {
+          const cos = (v1x * v2x + v1y * v2y) / (l1 * l2);
+          if (cos < -0.92) { out[out.length - 1] = cur; continue; }
+        }
+      }
+      out.push(cur);
+    }
+    return out.length >= 2 ? out : pts;
   }
 
-  const roads = routeData.roads || [];
+  const roads = (routeData.roads || []).map((r) => ({ ...r, pts: cleanPts(r.pts) }));
   const lanes = routeData.lanes || [];
   const ports = routeData.ports || [];
   const roadsByProv = {};
@@ -525,7 +735,6 @@ async function main() {
     g.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
   }
-  // split a polyline into dash segments of length `dash` separated by `gap` (world units)
   function dashPts(pts, dash, gap) {
     const out = [];
     let on = true, remain = dash, cur = null;
@@ -538,17 +747,11 @@ async function main() {
       while (segLen > 1e-6) {
         const step = Math.min(remain, segLen);
         const nx = x0 + ux * step, ny = y0 + uy * step;
-        if (on) {
-          if (!cur) cur = [[x0, y0]];
-          cur.push([nx, ny]);
-        }
-        x0 = nx; y0 = ny;
-        segLen -= step;
-        remain -= step;
+        if (on) { if (!cur) cur = [[x0, y0]]; cur.push([nx, ny]); }
+        x0 = nx; y0 = ny; segLen -= step; remain -= step;
         if (remain <= 1e-6) {
           if (on && cur) { out.push(cur); cur = null; }
-          on = !on;
-          remain = on ? dash : gap;
+          on = !on; remain = on ? dash : gap;
         }
       }
     }
@@ -561,15 +764,16 @@ async function main() {
     if (kind === 'secondary') return 0.55 + 0.85 * t;
     if (kind === 'primary') return 1.05 + 1.35 * t;
     if (kind === 'casing') return 1.0 + 1.2 * t;
-    if (kind === 'hwy') return 2.6 + 2.6 * t;
+    if (kind === 'hwy') return 2.6 + 2.4 * t;
     return 1;
   };
 
   let lastRouteKey = '';
   function drawRoutes(force) {
+    state.highways = new Set(overlay.highways || []);
     const s = cam.scale;
     const z = s / fitScale();
-    const key = s.toFixed(4) + '|' + state.layers.routes + '|' + state.highways.size + '|' + [...state.highways].join(',');
+    const key = s.toFixed(3) + '|' + state.layers.routes + '|' + state.highways.size + '|' + [...state.highways].join(',');
     if (!force && key === lastRouteKey) return;
     lastRouteKey = key;
     const vis = state.layers.routes;
@@ -580,25 +784,21 @@ async function main() {
     gRoadCasing.clear(); gRoadSecondary.clear(); gRoadPrimary.clear();
     gHwyCasing.clear(); gHwyCore.clear(); gHwyCenter.clear();
     if (!vis) return;
-    const px = (w) => w / s; // screen px -> world units
+    const px = (w) => w / s;
 
-    // maritime lanes (dashed)
     const dashScale = Math.max(0.8, Math.min(1.4, Math.sqrt(z)));
     for (const L of lanes) {
       const trunk = L.k === 'trunk' || L.k === 'canal';
       const fade = trunk ? 1 : Math.max(0, Math.min(1, (z - 0.9) / 0.9));
       if (fade <= 0.02) continue;
       const dash = px((trunk ? 9 : 5.5) * dashScale), gap = px((trunk ? 6 : 4.5) * dashScale);
-      const segs = dashPts(L.pts, dash, gap);
-      for (const seg of segs) tracePts(gLanes, seg);
+      for (const seg of dashPts(L.pts, dash, gap)) tracePts(gLanes, seg);
       gLanes.stroke({
         color: L.k === 'canal' ? 0xb8f3ff : trunk ? 0x9fe6ff : 0xbfeeff,
-        width: px(trunk ? 1.5 : 1.0),
-        alpha: (trunk ? 0.78 : 0.55) * fade,
-        cap: 'round',
+        width: px(trunk ? 1.5 : 1.0), alpha: (trunk ? 0.78 : 0.55) * fade, cap: 'round', join: 'round', miterLimit: 2,
       });
     }
-    // port anchors + approach spurs
+
     const portFade = Math.max(0, Math.min(1, (z - 0.8) / 0.8));
     for (const p of ports) {
       if (!p.hub && z < 1.8) continue;
@@ -606,49 +806,46 @@ async function main() {
       if (a <= 0.02) continue;
       gLanePorts.moveTo(p.x, p.y).lineTo(p.ax, p.ay);
       gLanePorts.stroke({ color: 0xd8f6ff, width: px(0.9), alpha: a * 0.7 });
-      const r = px(p.hub ? 3.1 : 2.3);
-      // anchor glyph: ring + shank + flukes
-      gLanePorts.circle(p.ax, p.ay - r * 0.95, r * 0.32).stroke({ color: 0xe8fbff, width: px(0.9), alpha: a });
-      gLanePorts.moveTo(p.ax, p.ay - r * 0.62).lineTo(p.ax, p.ay + r * 0.95);
-      gLanePorts.moveTo(p.ax - r * 0.62, p.ay - r * 0.25).lineTo(p.ax + r * 0.62, p.ay - r * 0.25);
-      gLanePorts.moveTo(p.ax - r * 0.85, p.ay + r * 0.35).quadraticCurveTo(p.ax - r * 0.6, p.ay + r * 1.05, p.ax, p.ay + r * 0.95);
-      gLanePorts.moveTo(p.ax + r * 0.85, p.ay + r * 0.35).quadraticCurveTo(p.ax + r * 0.6, p.ay + r * 1.05, p.ax, p.ay + r * 0.95);
+      const r = px(p.hub ? 3.0 : 2.2);
+      gLanePorts.circle(p.ax, p.ay - r * 0.9, r * 0.32).stroke({ color: 0xe8fbff, width: px(0.9), alpha: a });
+      gLanePorts.moveTo(p.ax, p.ay - r * 0.58).lineTo(p.ax, p.ay + r * 0.9);
+      gLanePorts.moveTo(p.ax - r * 0.6, p.ay - r * 0.22).lineTo(p.ax + r * 0.6, p.ay - r * 0.22);
       gLanePorts.stroke({ color: 0xe8fbff, width: px(1.0), alpha: a, cap: 'round' });
     }
 
-    // standard roads
     const secFade = Math.max(0, Math.min(1, (z - 1.15) / 1.1));
     const priFade = 0.45 + 0.55 * Math.max(0, Math.min(1, (z - 0.7) / 0.8));
     const isHwy = (r) => state.highways.has(r.a) || state.highways.has(r.b);
     const casingW = roadScreenWidth(z, 'casing');
+
     for (const r of roads) {
       if (isHwy(r)) continue;
       if (r.k === 'secondary' && secFade <= 0.02) continue;
       tracePts(gRoadCasing, r.pts);
     }
-    gRoadCasing.stroke({ color: 0x1a120a, width: px(roadScreenWidth(z, 'primary') + casingW), alpha: 0.42 * priFade, cap: 'round', join: 'round' });
+    gRoadCasing.stroke({ color: 0x1a120a, width: px(roadScreenWidth(z, 'primary') + casingW), alpha: 0.42 * priFade, cap: 'round', join: 'round', miterLimit: 2 });
+
     for (const r of roads) {
       if (isHwy(r) || r.k !== 'secondary' || secFade <= 0.02) continue;
       tracePts(gRoadSecondary, r.pts);
     }
-    gRoadSecondary.stroke({ color: 0xf3e6c8, width: px(roadScreenWidth(z, 'secondary')), alpha: 0.7 * secFade, cap: 'round', join: 'round' });
+    gRoadSecondary.stroke({ color: 0xf3e6c8, width: px(roadScreenWidth(z, 'secondary')), alpha: 0.7 * secFade, cap: 'round', join: 'round', miterLimit: 2 });
+
     for (const r of roads) {
       if (isHwy(r) || r.k !== 'primary') continue;
       tracePts(gRoadPrimary, r.pts);
     }
-    gRoadPrimary.stroke({ color: 0xfff1cf, width: px(roadScreenWidth(z, 'primary')), alpha: 0.88 * priFade, cap: 'round', join: 'round' });
+    gRoadPrimary.stroke({ color: 0xfff1cf, width: px(roadScreenWidth(z, 'primary')), alpha: 0.88 * priFade, cap: 'round', join: 'round', miterLimit: 2 });
 
-    // military highways: bold dual-stroke amber/gold
     const hw = roadScreenWidth(z, 'hwy');
     for (const r of roads) if (isHwy(r)) tracePts(gHwyCasing, r.pts);
-    gHwyCasing.stroke({ color: 0x2a1a02, width: px(hw + 2.2), alpha: 0.85, cap: 'round', join: 'round' });
+    gHwyCasing.stroke({ color: 0x2a1a02, width: px(hw + 2.2), alpha: 0.85, cap: 'round', join: 'round', miterLimit: 2 });
     for (const r of roads) if (isHwy(r)) tracePts(gHwyCore, r.pts);
-    gHwyCore.stroke({ color: 0xffb627, width: px(hw), alpha: 1, cap: 'round', join: 'round' });
+    gHwyCore.stroke({ color: 0xffb627, width: px(hw), alpha: 1, cap: 'round', join: 'round', miterLimit: 2 });
     for (const r of roads) if (isHwy(r)) tracePts(gHwyCenter, r.pts);
-    gHwyCenter.stroke({ color: 0xfff0b0, width: px(Math.max(0.8, hw * 0.32)), alpha: 0.95, cap: 'round', join: 'round' });
+    gHwyCenter.stroke({ color: 0xfff0b0, width: px(Math.max(0.8, hw * 0.32)), alpha: 0.95, cap: 'round', join: 'round', miterLimit: 2 });
   }
 
-  // ---------- camera ----------
   const cam = { x: 0, y: 0, scale: 1 };
   let minScale = 0.1;
   const maxScale = 14;
@@ -661,22 +858,19 @@ async function main() {
   function clampCam() {
     const w = app.screen.width, h = app.screen.height;
     const vw = w / cam.scale, vh = h / cam.scale;
-    const marginX = Math.min(vw * 0.4, 400), marginY = Math.min(vh * 0.4, 300);
+    const marginX = Math.min(vw * 0.4, 400), marginY = Math.min(vh * 0.35, 240);
     if (MAP_W <= vw) cam.x = MAP_W / 2 - vw / 2;
     else cam.x = Math.max(-marginX, Math.min(MAP_W - vw + marginX, cam.x));
     if (MAP_H <= vh) cam.y = MAP_H / 2 - vh / 2;
     else cam.y = Math.max(-marginY, Math.min(MAP_H - vh + marginY, cam.y));
   }
 
-  // keep pattern tiles a readable on-screen size at every zoom level
   function updateTextureScales() {
     const s = cam.scale;
     const px = Math.max(0.35, Math.min(3.0, 0.9 / Math.sqrt(Math.max(s, 0.05)) * 0.75 + s * 0.55));
     for (const ts of patternSprites) ts.tileScale.set(px);
     shallowTex.tileScale.set(px);
     deepTex.tileScale.set(px * 1.3);
-    const up = Math.max(0.25, Math.min(1.2, s * 0.9));
-    urbanTexMatrix.identity().scale(up, up);
   }
 
   function applyCam() {
@@ -684,7 +878,6 @@ async function main() {
     world.scale.set(cam.scale);
     world.position.set(-cam.x * cam.scale, -cam.y * cam.scale);
     updateTextureScales();
-    drawUrban();
     updateScaledElements();
   }
 
@@ -692,9 +885,23 @@ async function main() {
     const s = cam.scale;
     const fit = fitScale();
     const z = s / fit;
-    for (const m of cityMarkers) m.g.scale.set((1 / s) * Math.min(1.7, 0.85 + z * 0.12));
+    const isMobile = app.screen.width < 720;
+
+    const cityScale = (1 / s) * Math.max(0.5, Math.min(1.55, (isMobile ? 0.55 : 0.72) + z * 0.14));
+    for (const m of cityMarkers) {
+      m.g.scale.set(cityScale);
+      m.g.visible = m.c.cap || z >= (isMobile ? 1.15 : 0.85);
+    }
     cityLayer.visible = state.layers.cities;
-    urbanLayer.visible = state.layers.cities;
+    urbanLayer.visible = state.layers.cities && z >= 0.85;
+    urbanLayer.alpha = Math.min(1, Math.max(0.25, (z - 0.7) * 0.8));
+
+    const unitScale = (1 / s) * Math.max(0.65, Math.min(1.1, 0.62 + z * 0.08));
+    const neutralMinZ = isMobile ? 3.2 : 2.2;
+    for (const b of unitBadges) {
+      b.c.scale.set(unitScale);
+      b.c.visible = b.st !== 'neutral' || z >= neutralMinZ;
+    }
 
     drawRoutes();
     drawSelection();
@@ -707,7 +914,6 @@ async function main() {
     if (!state.layers.labels) return;
     const s = cam.scale;
     const placed = [];
-    // temporary selection labels occupy space too, so sea names never collide with them
     for (const t of [selCountryLabel, selDetailLabel]) {
       if (!t.visible) continue;
       const sx = (t.x - cam.x) * s, sy = (t.y - cam.y) * s;
@@ -723,17 +929,51 @@ async function main() {
       if (vis) {
         const sx = (S.L.x - cam.x) * s, sy = (S.L.y - cam.y) * s;
         const hw = S.t.width * s / 2 + 6, hh = px / 2 + 4;
-        // hide labels that would be cut off by the screen edge or sit under the top bar
-        if (sx - hw < 2 || sx + hw > app.screen.width - 2 || sy - hh < 92 || sy + hh > app.screen.height - 2) vis = false;
-        else {
-          for (const r of placed) {
-            if (Math.abs(sx - r.x) < hw + r.hw && Math.abs(sy - r.y) < hh + r.hh) { vis = false; break; }
-          }
-          if (vis) placed.push({ x: sx, y: sy, hw, hh });
-        }
+        if (sx < -hw || sx > app.screen.width + hw || sy < 95 || sy > app.screen.height - 65) vis = false;
+        else for (const p of placed) if (Math.abs(sx - p.x) < hw + p.hw && Math.abs(sy - p.y) < hh + p.hh) { vis = false; break; }
+        if (vis) placed.push({ x: sx, y: sy, hw, hh });
       }
       S.t.visible = vis;
     }
+  }
+
+  function drawSelection() {
+    gHighlight.clear();
+    gSelCountry.clear();
+    const sel = state.selected;
+    if (!sel) return;
+    const s = cam.scale;
+    if (sel.level === 'sea') {
+      tracePolys(gHighlight, sel.obj.p);
+      gHighlight.fill({ color: 0x7fe3ff, alpha: 0.16 }).stroke({ color: 0xb8f0ff, width: 2 / s, alpha: 0.9 });
+      return;
+    }
+    if (sel.country && sel.country.p) {
+      tracePolys(gSelCountry, sel.country.p);
+      gSelCountry.stroke({ color: 0xfff0b8, width: 2.5 / s, alpha: 0.92 });
+    }
+    if (sel.level === 'province' || sel.level === 'city') {
+      tracePolys(gHighlight, sel.obj.p);
+      gHighlight.fill({ color: 0xffffff, alpha: 0.14 }).stroke({ color: 0xffffff, width: 2.2 / s, alpha: 0.95 });
+    }
+    if (sel.level === 'city' && sel.urban) {
+      tracePolys(gHighlight, sel.urban.g);
+      gHighlight.fill({ color: 0xffd45a, alpha: 0.25 }).stroke({ color: 0xffd45a, width: 2.5 / s, alpha: 1 });
+    }
+  }
+
+  function clampLabelToScreen(label) {
+    const s = cam.scale;
+    const w = app.screen.width, h = app.screen.height;
+    const hw = Math.min(w * 0.44, (label.width * s) / 2 + 10);
+    const hh = (label.height * s) / 2 + 6;
+    const minSx = hw + 6, maxSx = Math.max(minSx, w - hw - 6);
+    const minSy = 108 + hh, maxSy = Math.max(minSy, h - 80 - hh);
+    const sx = (label.x - cam.x) * s;
+    const sy = (label.y - cam.y) * s;
+    const csx = Math.max(minSx, Math.min(maxSx, sx));
+    const csy = Math.max(minSy, Math.min(maxSy, sy));
+    label.position.set(cam.x + csx / s, cam.y + csy / s);
   }
 
   function updateSelectionLabels() {
@@ -747,49 +987,59 @@ async function main() {
       selDetailLabel.text = sel.name;
       selDetailLabel.scale.set(15 / (28 * s));
       selDetailLabel.position.set(sel.obj.x, sel.obj.y);
+      clampLabelToScreen(selDetailLabel);
       selDetailLabel.visible = true;
       return;
     }
     const c = sel.country;
+    if (!c) return;
     const anchor = countryAnchor(c);
     selCountryLabel.text = c.n.toUpperCase();
-    let cpx = Math.max(15, Math.min(22, 13 + Math.sqrt(c.a) / 24));
+    let cpx = Math.max(14, Math.min(21, 13 + Math.sqrt(c.a || 100) / 24));
     selCountryLabel.scale.set(cpx / (32 * s));
-    // shrink long names so they stay inside the screen (and mostly inside the country)
-    const maxW = app.screen.width * 0.86;
+    const maxW = app.screen.width * 0.82;
     if (selCountryLabel.width * s > maxW) {
       cpx *= maxW / (selCountryLabel.width * s);
       selCountryLabel.scale.set(cpx / (32 * s));
     }
     selCountryLabel.position.set(anchor.x, anchor.y);
+    clampLabelToScreen(selCountryLabel);
     selCountryLabel.visible = true;
+
     if (sel.level === 'province' || sel.level === 'city') {
       selDetailLabel.style = selDetailStyle;
       const name = sel.level === 'city' ? sel.urban.n : sel.obj.n;
       selDetailLabel.text = sel.level === 'city' ? '◆ ' + name : name;
-      selDetailLabel.scale.set(14 / (26 * s));
+      let dpx = 14;
+      selDetailLabel.scale.set(dpx / (26 * s));
+      if (selDetailLabel.width * s > maxW) {
+        dpx *= maxW / (selDetailLabel.width * s);
+        selDetailLabel.scale.set(dpx / (26 * s));
+      }
       const lx = sel.level === 'city' ? sel.urban.x : sel.obj.x;
       const ly = sel.level === 'city' ? sel.urban.y : sel.obj.y;
       selDetailLabel.position.set(lx, ly + 14 / s);
-      // keep the detail label from covering the country name
-      const dx = Math.abs(lx - anchor.x) * s, dy = Math.abs((ly + 14 / s) - anchor.y) * s;
-      const hw = (selDetailLabel.width + selCountryLabel.width) * s / 2;
-      const hh = (14 + cpx) / 2 + 2;
-      if (dx < hw && dy < hh) selDetailLabel.position.set(lx, anchor.y + (hh + 4) / s);
+      clampLabelToScreen(selDetailLabel);
       selDetailLabel.visible = true;
     }
   }
 
   function resetView() {
-    cam.scale = fitScale();
-    minScale = cam.scale * 0.9;
     const w = app.screen.width, h = app.screen.height;
-    cam.x = MAP_W / 2 - w / cam.scale / 2;
-    cam.y = MAP_H / 2 - h / cam.scale / 2;
-    if (h > w * 1.2) {
-      cam.scale = fitScale() * 1.9;
-      cam.x = 2100 - w / cam.scale / 2;
-      cam.y = 600 - h / cam.scale / 2;
+    const fit = fitScale();
+    if (h > w * 1.15) {
+      const fillH = (h / MAP_H) * 0.96;
+      cam.scale = Math.max(fit * 1.9, fillH);
+      minScale = fit * 0.95;
+      const focusX = (180 - 95) * meta.scale;
+      const focusY = (meta.latTop - 38) * meta.scale;
+      cam.x = focusX - w / cam.scale / 2;
+      cam.y = focusY - h / cam.scale / 2;
+    } else {
+      cam.scale = fit * 1.04;
+      minScale = fit * 0.9;
+      cam.x = MAP_W / 2 - w / cam.scale / 2;
+      cam.y = MAP_H / 2 - h / cam.scale / 2;
     }
     applyCam();
   }
@@ -803,7 +1053,15 @@ async function main() {
     applyCam();
   }
 
-  // focus on a lon/lat box (used for verification screenshots)
+  function focusWorld(wx, wy, minZ = 2.0) {
+    const w = app.screen.width, h = app.screen.height;
+    const targetScale = Math.max(cam.scale, fitScale() * minZ);
+    cam.scale = Math.min(maxScale, targetScale);
+    cam.x = wx - w / cam.scale / 2;
+    cam.y = wy - h / cam.scale / 2;
+    applyCam();
+  }
+
   function focusBox(lon0, lat0, lon1, lat1) {
     const x0 = (lon0 + 180) * meta.scale, x1 = (lon1 + 180) * meta.scale;
     const y0 = (meta.latTop - lat0) * meta.scale, y1 = (meta.latTop - lat1) * meta.scale;
@@ -814,7 +1072,6 @@ async function main() {
     applyCam();
   }
 
-  // ---------- selection / hit testing ----------
   function pointInRing(x, y, ring) {
     let inside = false;
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -853,81 +1110,32 @@ async function main() {
     return null;
   }
 
-  const inspector = document.getElementById('inspector');
-  const tacBtn = document.getElementById('tacStatus');
-  const urbanNote = document.getElementById('inspUrban');
-  const backBtn = document.getElementById('inspBack');
-  const promptEl = document.getElementById('inspPrompt');
-  const terrainRow = document.querySelector('#inspector .terrain-row');
-  const statsEl = document.querySelector('#inspector .stats');
-  const nearEl = document.querySelector('#inspector .near');
-  const nearLabel = nearEl.querySelector('.stat-label');
-  const $ = (id) => document.getElementById(id);
-
-  // ---------- country geometry helpers ----------
-  const provsByCountry = {};
-  for (const p of provinces) (provsByCountry[p.c] ||= []).push(p);
-  const citiesByCountry = {};
-  for (const c of cities) {
-    const p = provById[c.p];
-    if (p) (citiesByCountry[p.c] ||= []).push(c);
-  }
   function ringArea(ring) {
     let a = 0;
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
     return Math.abs(a / 2);
-  }
-  // pole of inaccessibility (grid search) of a polygon: a good "visual centre" on the main landmass
-  function poleOf(poly) {
-    const ring = poly[0];
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const [x, y] of ring) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-    const inside = (x, y) => {
-      if (!pointInRing(x, y, ring)) return false;
-      for (let h = 1; h < poly.length; h++) if (pointInRing(x, y, poly[h])) return false;
-      return true;
-    };
-    const distEdge = (x, y) => {
-      let best = Infinity;
-      for (const r of poly) {
-        for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
-          const ax = r[j][0], ay = r[j][1], bx = r[i][0], by = r[i][1];
-          const dx = bx - ax, dy = by - ay;
-          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-          best = Math.min(best, Math.hypot(x - (ax + t * dx), y - (ay + t * dy)));
-        }
-      }
-      return best;
-    };
-    let best = null;
-    const search = (ax0, ay0, ax1, ay1, n) => {
-      for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
-        const x = ax0 + (ax1 - ax0) * i / n, y = ay0 + (ay1 - ay0) * j / n;
-        if (!inside(x, y)) continue;
-        const d = distEdge(x, y);
-        if (!best || d > best.d) best = { x, y, d };
-      }
-    };
-    search(x0, y0, x1, y1, 28);
-    if (best) {
-      const sx = (x1 - x0) / 28, sy = (y1 - y0) / 28;
-      search(best.x - sx, best.y - sy, best.x + sx, best.y + sy, 8);
-    } else {
-      best = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, d: 0 };
-    }
-    return best;
   }
   const anchorCache = {};
   function countryAnchor(c) {
     if (anchorCache[c.c]) return anchorCache[c.c];
     let main = null, bestA = -1;
     for (const poly of c.p || []) { const a = ringArea(poly[0]); if (a > bestA) { bestA = a; main = poly; } }
-    const a = main ? poleOf(main) : { x: c.x, y: c.y };
-    anchorCache[c.c] = a;
-    return a;
+    if (!main) return (anchorCache[c.c] = { x: c.x || MAP_W / 2, y: c.y || MAP_H / 2 });
+    const ring = main[0];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of ring) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    let best = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, d: -1 };
+    for (let i = 0; i <= 14; i++) for (let j = 0; j <= 14; j++) {
+      const x = x0 + (x1 - x0) * i / 14, y = y0 + (y1 - y0) * j / 14;
+      if (!pointInRing(x, y, ring)) continue;
+      let d = Infinity;
+      for (let k = 0; k < ring.length; k += 2) d = Math.min(d, Math.hypot(x - ring[k][0], y - ring[k][1]));
+      if (d > best.d) best = { x, y, d };
+    }
+    anchorCache[c.c] = best;
+    return best;
   }
 
-  // ---------- sea zone naming ----------
   function llOf(x, y) { return [x / meta.scale - 180, meta.latTop - y / meta.scale]; }
   function ringContainsLL(lon, lat, ring) {
     let inside = false;
@@ -949,377 +1157,871 @@ async function main() {
         if (area < foundArea) { foundArea = area; found = a.n; }
       }
     }
-    if (found) return found;
-    let n = z.n.replace(/ \((Open|Coastal)\)$/, '');
-    if (/^(North|South) (Atlantic|Pacific)$/.test(n)) n = n.split(' ')[1] + ' Ocean';
-    if (n === 'Yellow & East China Sea') n = 'Yellow & East China Seas';
-    if (n === 'Bering Sea & Gulf of Alaska') n = 'Bering Sea & Gulf of Alaska';
-    return n;
+    return found || z.n.replace(/ \((Open|Coastal)\)$/, '');
   }
 
-  // ---------- tactical status button ----------
-  function refreshTacBtn() {
-    const sel = state.selected;
-    if (!sel || sel.level === 'sea' || state.view !== 'tactical') { tacBtn.classList.add('hidden'); return; }
-    const c = sel.country;
-    const st = tactical[c.c] || 'neutral';
-    const label = st === 'neutral' ? 'Neutral' : TACTICAL[st].label;
-    tacBtn.textContent = c.n + ' status: ' + label + '  (tap to change)';
-    tacBtn.dataset.status = st;
-    tacBtn.classList.remove('hidden');
+  const $ = (id) => document.getElementById(id);
+  const sheetEl = $('sheet');
+  const sheetTitle = $('sheetTitle');
+  const sheetSub = $('sheetSub');
+  const sheetBody = $('sheetBody');
+  const sheetBackBtn = $('sheetBackBtn');
+  const toastEl = $('toast');
+  const orderBanner = $('orderBanner');
+  const orderBannerText = $('orderBannerText');
+
+  let toastTimer = null;
+  function showToast(msg, isErr = false) {
+    toastEl.textContent = msg;
+    toastEl.classList.toggle('err', isErr);
+    toastEl.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 3200);
   }
 
-  // ---------- selection rendering ----------
-  function drawSelection() {
+  function setOrderMode(order) {
+    state.orderMode = order;
+    if (!order) {
+      orderBanner.classList.add('hidden');
+    } else {
+      orderBannerText.textContent = order.kind === 'airlift'
+        ? 'Tap owned/allied city with L2 Airbase for ' + order.unitName
+        : 'Tap destination province/sea for ' + order.unitName;
+      orderBanner.classList.remove('hidden');
+      closeSheet();
+    }
+  }
+  $('orderCancelBtn').addEventListener('click', () => setOrderMode(null));
+
+  function renderHUD() {
+    const snap = engine.getStateSnapshot();
+    const nv = engine.getNationView(state.playerNationId);
+    const roster = LEADER_ROSTER[state.playerNationId];
+
+    $('hudNationCode').textContent = state.playerNationId;
+    $('hudNationSub').textContent = roster ? roster.commander : (nv?.nation?.name || 'AI');
+
+    const hh = String(snap.clock.hour).padStart(2, '0');
+    $('clockDisplay').textContent = 'Day ' + snap.clock.day + ' · ' + hh + ':00 · 4x';
+    $('playPauseBtn').textContent = snap.clock.paused ? '▶' : '⏸';
+    $('hudWarCount').textContent = '⚔ ' + snap.activeWars.length;
+
+    if (nv && nv.economy) {
+      const res = nv.economy.resources || {};
+      const inc = nv.economy.hourlyIncome || {};
+      const upk = nv.economy.hourlyUpkeep || {};
+      $('resStrip').innerHTML = RES_META.map((m) => {
+        const val = res[m.key] ?? 0;
+        const dr = ((inc[m.key] || 0) - (upk[m.key] || 0)) * 24;
+        const cls = dr < 0 ? 'res-rate neg' : 'res-rate';
+        const sign = dr >= 0 ? '+' : '';
+        return '<div class="res-pill" title="' + m.key + '"><span class="res-ico">' + m.ico + '</span><span class="res-val">' + fmtNum(val) + '</span><span class="' + cls + '">' + sign + fmtNum(dr) + '/d</span></div>';
+      }).join('');
+    }
+
+    const unBadge = $('unBadge');
+    const peaceCount = engine.getPeaceOffers(state.playerNationId).filter((o) => o.toId === state.playerNationId).length;
+    const totalBadge = state.unreadNews + peaceCount;
+    unBadge.textContent = totalBadge > 99 ? '99+' : String(totalBadge);
+    unBadge.classList.toggle('hidden', totalBadge === 0);
+  }
+
+  function openSheet(tab) {
+    state.activeTab = tab;
+    sheetEl.classList.remove('collapsed');
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    if (tab === 'un') { state.unreadNews = 0; renderHUD(); }
+    renderActiveSheet();
+  }
+
+  function closeSheet() {
+    state.activeTab = null;
+    sheetEl.classList.add('collapsed');
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
+  }
+
+  $('sheetCloseBtn').addEventListener('click', closeSheet);
+  $('sheetHandle').addEventListener('click', closeSheet);
+  sheetBackBtn.addEventListener('click', () => {
+    if (state.selected && (state.selected.level === 'province' || state.selected.level === 'city')) {
+      showSelection({ level: 'country', country: state.selected.country });
+    }
+  });
+
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const t = btn.dataset.tab;
+      if (state.activeTab === t && !sheetEl.classList.contains('collapsed')) closeSheet();
+      else openSheet(t);
+    });
+  });
+  $('nationBtn').addEventListener('click', () => openSheet('map'));
+  $('warAlertBtn').addEventListener('click', () => { state.unSubTab = 'news'; openSheet('un'); });
+
+  $('playPauseBtn').addEventListener('click', () => {
+    if (engine.clock.paused) engine.resume(); else engine.pause();
+    renderHUD();
+  });
+  $('stepBtn').addEventListener('click', () => {
+    engine.stepGameHours(6);
+    refreshAll();
+    saveGame();
+    showToast('Advanced +6 in-game hours');
+  });
+
+  function renderActiveSheet() {
+    if (!state.activeTab) return;
+    sheetBackBtn.classList.add('hidden');
+    if (state.activeTab === 'inspector') renderInspectorSheet();
+    else if (state.activeTab === 'map') renderMapSheet();
+    else if (state.activeTab === 'forces') renderForcesSheet();
+    else if (state.activeTab === 'research') renderResearchSheet();
+    else if (state.activeTab === 'coalition') renderCoalitionSheet();
+    else if (state.activeTab === 'un') renderUNSheet();
+  }
+
+  function renderUnitRow(u) {
+    const spec = UNIT_CATALOG[u.type] || { name: u.type };
+    const isMine = u.ownerId === state.playerNationId;
+    const st = stanceOf(u.ownerId);
+    const locName = provById[u.locationId]?.n || zoneById[u.locationId]?.n || u.locationId;
+    return [
+      '<div class="list-item">',
+      '<div class="list-main">',
+      '<div class="list-title">' + (DOMAIN_ICO[u.domain] || '🪖') + ' ' + escHtml(spec.name) + ' <span class="badge ' + st + '">' + escHtml(u.ownerId) + '</span></div>',
+      '<div class="list-meta">HP ' + Math.round(u.hp) + '/' + Math.round(u.maxHp) + ' · ' + escHtml(locName) + ' · ' + escHtml(u.status || 'idle') + '</div>',
+      '</div><div class="list-actions">',
+      '<button class="btn-ghost" data-focus-loc="' + escHtml(u.locationId) + '" title="Center on map">🎯</button>',
+      isMine ? '<button class="btn-primary" data-move-unit="' + escHtml(u.id) + '">Move</button>' : '',
+      (isMine && spec.canAirTransport) ? '<button class="btn-gold" data-air-unit="' + escHtml(u.id) + '">✈</button>' : '',
+      '</div></div>',
+    ].join('');
+  }
+
+  function bindUnitRowActions() {
+    sheetBody.querySelectorAll('[data-focus-loc]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const loc = provById[b.dataset.focusLoc] || zoneById[b.dataset.focusLoc];
+        if (loc) focusWorld(loc.x, loc.y, 2.4);
+      });
+    });
+    sheetBody.querySelectorAll('[data-move-unit]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const u = engine.state.units[b.dataset.moveUnit];
+        if (!u) return;
+        setOrderMode({ kind: 'move', unitId: u.id, unitName: UNIT_CATALOG[u.type]?.name || u.type, fromId: u.locationId });
+      });
+    });
+    sheetBody.querySelectorAll('[data-air-unit]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const u = engine.state.units[b.dataset.airUnit];
+        if (!u) return;
+        setOrderMode({ kind: 'airlift', unitId: u.id, unitName: UNIT_CATALOG[u.type]?.name || u.type, fromId: u.locationId });
+      });
+    });
+  }
+
+  function renderInspectorSheet() {
     const sel = state.selected;
-    gHighlight.clear();
-    gSelCountry.clear();
-    if (!sel) return;
-    if (sel.level === 'sea') {
-      tracePolys(gHighlight, sel.obj.p);
-      gHighlight.fill({ color: 0xffffff, alpha: 0.12 });
-      tracePolys(gHighlight, sel.obj.p);
-      gHighlight.stroke({ color: 0xffe08a, width: 2.2, alpha: 0.95, pixelLine: true });
+    if (!sel) {
+      sheetTitle.textContent = 'World Inspector';
+      sheetSub.textContent = 'Tap any country, province, city, or sea zone';
+      sheetBody.innerHTML = '<div class="card">Tap a country on the map to inspect its 2026 military, economy, and diplomacy. Tap again inside the country to drill down to a province or city.</div>';
       return;
     }
-    const c = sel.country;
-    if (c.p) {
-      tracePolys(gSelCountry, c.p);
-      gSelCountry.fill({ color: 0xffffff, alpha: sel.level === 'country' ? 0.12 : 0.05 });
-      traceOuter(gSelCountry, c.p);
-      gSelCountry.stroke({ color: 0x1a1206, width: 6 / cam.scale, alpha: 0.6 });
-      traceOuter(gSelCountry, c.p);
-      gSelCountry.stroke({ color: 0xffd45a, width: 2.8 / cam.scale, alpha: 1 });
+
+    if (sel.level === 'sea') {
+      const z = sel.obj;
+      const unitsHere = (overlay.units || []).filter((u) => u.locationId === z.id && u.hp > 0);
+      sheetTitle.textContent = sel.name;
+      sheetSub.textContent = z.t === 'shallow_ocean' ? 'Coastal Sea Zone' : 'Deep Ocean Zone';
+      sheetBody.innerHTML =
+        '<div class="kv-grid">' +
+        '<div class="kv"><div class="kv-k">Zone ID</div><div class="kv-v">' + escHtml(z.id) + '</div></div>' +
+        '<div class="kv"><div class="kv-k">Naval Forces</div><div class="kv-v">' + unitsHere.length + ' unit(s)</div></div>' +
+        '</div>' +
+        (unitsHere.length ? '<div class="sec-title">Units in Zone</div>' + unitsHere.map((u) => renderUnitRow(u)).join('') : '');
+      bindUnitRowActions();
+      return;
     }
-    if (sel.level === 'province' || sel.level === 'city') {
-      tracePolys(gHighlight, sel.obj.p);
-      gHighlight.fill({ color: 0xffffff, alpha: 0.2 });
-      tracePolys(gHighlight, sel.obj.p);
-      gHighlight.stroke({ color: 0xffffff, width: 2.2, alpha: 0.95, pixelLine: true });
-      if (sel.level === 'city' && sel.urban) {
-        tracePolys(gHighlight, sel.urban.g);
-        gHighlight.fill({ color: 0xffffff, alpha: 0.18 });
-        tracePolys(gHighlight, sel.urban.g);
-        gHighlight.stroke({ color: 0xffffff, width: 2.4, alpha: 1, pixelLine: true });
+
+    const ownerId = sel.level === 'country' ? sel.country.c : (overlay.provinceOwners[sel.obj.id] || sel.obj.c);
+    const nv = engine.getNationView(ownerId);
+    const st = stanceOf(ownerId);
+    const roster = LEADER_ROSTER[ownerId];
+
+    if (sel.level === 'country') {
+      const n = nv?.nation;
+      const isMe = ownerId === state.playerNationId;
+      const atWar = !isMe && areAtWar(engine.state, state.playerNationId, ownerId);
+      sheetTitle.textContent = sel.country.n;
+      sheetSub.textContent = ownerId + (roster ? ' · ' + roster.commander + ' (' + roster.badge + ')' : '') + ' · ' + (nv?.coalition ? nv.coalition.name : 'Independent');
+
+      sheetBody.innerHTML = [
+        '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap">',
+        '<span class="badge ' + st + '">' + st.toUpperCase() + '</span>',
+        n?.tier ? '<span class="badge gold">' + escHtml(n.tier).toUpperCase() + '</span>' : '',
+        n?.chokepoint ? '<span class="badge neutral">⚓ ' + escHtml(n.chokepoint) + '</span>' : '',
+        '</div>',
+        '<div class="kv-grid">',
+        '<div class="kv"><div class="kv-k">2026 Power Index</div><div class="kv-v">' + fmtNum(n?.militaryPower || n?.powerIndex || 0) + '</div></div>',
+        '<div class="kv"><div class="kv-k">GDP ($B)</div><div class="kv-v">$' + fmtNum(n?.gdpBillions || n?.gdp || 0) + 'B</div></div>',
+        '<div class="kv"><div class="kv-k">Cities / Provs</div><div class="kv-v">' + (nv?.cities?.length || 0) + ' / ' + (nv?.provinces?.length || 0) + '</div></div>',
+        '<div class="kv"><div class="kv-k">Active Units</div><div class="kv-v">' + (nv?.units?.length || 0) + '</div></div>',
+        '</div>',
+        '<div class="card" style="margin-top:8px;font-size:12px;color:var(--muted)">Tap again inside <strong>' + escHtml(sel.country.n) + '</strong> on the map to inspect a province, build highways, mobilize units, or upgrade airbases.</div>',
+        '<div class="btn-row">',
+        (!isMe && !atWar) ? '<button class="btn-danger" id="btnDecWar">⚔ Declare War</button>' : '',
+        (!isMe && atWar) ? '<button class="btn-ally" id="btnPropPeace">🕊 Propose Peace</button>' : '',
+        !isMe ? '<button class="btn-primary" id="btnMsgNation">✉ UN Message</button>' : '',
+        !isMe ? '<button class="btn-ghost" id="btnSwitchTo">👁 Control ' + escHtml(ownerId) + '</button>' : '',
+        '</div>',
+      ].join('');
+
+      $('btnDecWar')?.addEventListener('click', () => {
+        const res = engine.declareWar(state.playerNationId, ownerId);
+        showToast(res.ok ? 'War declared on ' + sel.country.n + '!' : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+      $('btnPropPeace')?.addEventListener('click', () => {
+        const res = engine.proposePeace(state.playerNationId, ownerId);
+        showToast(res.ok ? 'Peace proposed to ' + sel.country.n : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+      $('btnMsgNation')?.addEventListener('click', () => {
+        state.unSubTab = 'diplomacy';
+        openSheet('un');
+        setTimeout(() => {
+          const sc = $('unScope'); const rec = $('unRecipient');
+          if (sc) sc.value = 'bilateral';
+          if (rec) { rec.value = ownerId; rec.classList.remove('hidden'); }
+        }, 20);
+      });
+      $('btnSwitchTo')?.addEventListener('click', () => {
+        state.playerNationId = ownerId;
+        engine.playerNationId = ownerId;
+        showToast('Now commanding ' + sel.country.n + ' (' + ownerId + ')');
+        refreshAll(); saveGame();
+      });
+      return;
+    }
+
+    const prov = sel.obj;
+    const eProv = engine.state.provinces[prov.id];
+    const isMine = ownerId === state.playerNationId;
+    const provCities = Object.values(engine.state.cities).filter((c) => c.provinceId === prov.id);
+    const city = provCities[0] || null;
+    const unitsHere = (overlay.units || []).filter((u) => u.locationId === prov.id && u.hp > 0);
+    const hasHwy = Boolean(eProv?.hasHighway);
+    const provRoads = (roadsByProv[prov.id] || []).length;
+    const provPorts = (portsByProv[prov.id] || []).length;
+
+    sheetBackBtn.classList.remove('hidden');
+    sheetBackBtn.textContent = '← ' + (countryById[ownerId]?.n || ownerId);
+    sheetTitle.textContent = city ? city.name : prov.n;
+    sheetSub.textContent = prov.n + ' · ' + (countryById[ownerId]?.n || ownerId) + ' · ' + (TERRAINS[prov.t]?.label || prov.t);
+
+    let html =
+      '<div class="kv-grid">' +
+      '<div class="kv"><div class="kv-k">Owner</div><div class="kv-v">' + escHtml(ownerId) + ' <span class="badge ' + st + '">' + st.toUpperCase() + '</span></div></div>' +
+      '<div class="kv"><div class="kv-k">Morale</div><div class="kv-v">' + Math.round(eProv?.morale ?? 75) + '%</div></div>' +
+      '<div class="kv"><div class="kv-k">Terrain</div><div class="kv-v">' + escHtml(TERRAINS[prov.t]?.label || prov.t) + '</div></div>' +
+      '<div class="kv"><div class="kv-k">Routes / Ports</div><div class="kv-v">' + provRoads + ' roads · ' + provPorts + ' ports</div></div>' +
+      '</div>';
+
+    if (isMine) {
+      html +=
+        '<div class="card" style="margin-top:8px">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center"><strong>🛣 Military Highway</strong>' +
+        '<span class="badge ' + (hasHwy ? 'gold' : 'neutral') + '">' + (hasHwy ? '+' + Math.round((MILITARY_HIGHWAY_SPEED_MULTIPLIER - 1) * 100) + '% Speed Active' : 'Not Built') + '</span></div>' +
+        '<div class="list-meta">Boosts all friendly ground movement through this province by +50%.</div>' +
+        '<button class="' + (hasHwy ? 'btn-ghost' : 'btn-gold') + ' btn-full" id="btnHighway">' +
+        (hasHwy ? 'Demolish Military Highway' : 'Build Military Highway (+50% Speed)') + '</button></div>';
+    }
+
+    if (city) {
+      const airLv = city.buildings?.airbase || 0;
+      const armyLv = city.buildings?.armyBase || 0;
+      const navLv = city.buildings?.navalBase || 0;
+      const indLv = city.buildings?.armsIndustry || 0;
+      const bnkLv = city.buildings?.bunkers || 0;
+      const queue = engine.state.productionQueues?.[city.id] || [];
+      const unlocked = new Set(engine.state.research?.[state.playerNationId]?.unlocked || []);
+
+      html +=
+        '<div class="sec-title">City Command — ' + escHtml(city.name) + (city.isCapital ? ' ★ Capital' : '') + '</div>' +
+        '<div class="card">' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">' +
+        '<span class="badge ' + (city.mobilized ? 'ally' : 'gold') + '">' + (city.mobilized ? 'Mobilized' : 'Unmobilized') + '</span>' +
+        (city.isOccupied && !city.isAnnexed ? '<span class="badge enemy">Occupied (35% output)</span>' : '') +
+        (city.annexationProgress ? '<span class="badge gold">Annexing (' + Math.round(city.annexationProgress.hoursRemaining || 0) + 'h left)</span>' : '') +
+        '</div><div class="kv-grid">' +
+        '<div class="kv"><div class="kv-k">Airbase</div><div class="kv-v">L' + airLv + '/2 ' + (airLv >= 2 ? '(Airlift)' : airLv === 1 ? '(Fly-out)' : '') + '</div></div>' +
+        '<div class="kv"><div class="kv-k">Army / Naval</div><div class="kv-v">L' + armyLv + ' / L' + navLv + '</div></div>' +
+        '<div class="kv"><div class="kv-k">Arms Ind.</div><div class="kv-v">L' + indLv + ' / 5</div></div>' +
+        '<div class="kv"><div class="kv-k">Bunkers</div><div class="kv-v">L' + bnkLv + ' / 5</div></div>' +
+        '</div>';
+
+      if (isMine) {
+        html += '<div class="btn-row">';
+        if (!city.mobilized && (!city.isOccupied || city.isAnnexed)) html += '<button class="btn-primary" id="btnMobCity">⚙ Mobilize City (24h)</button>';
+        if (city.isOccupied && !city.isAnnexed && !city.annexationProgress) html += '<button class="btn-gold" id="btnAnnexCity">🏴 Annex City (' + Math.round(CITY_ANNEXATION_HOURS / 24) + 'd)</button>';
+        if (airLv < 2) html += '<button class="btn-primary" data-upg="airbase">✈ Upgrade Airbase (L' + (airLv + 1) + ')</button>';
+        if (armyLv < 3) html += '<button class="btn-ghost" data-upg="armyBase">🪖 Army Base L' + (armyLv + 1) + '</button>';
+        if (indLv < 5) html += '<button class="btn-ghost" data-upg="armsIndustry">🏭 Arms Ind. L' + (indLv + 1) + '</button>';
+        if (bnkLv < 5) html += '<button class="btn-ghost" data-upg="bunkers">🛡 Bunkers L' + (bnkLv + 1) + '</button>';
+        html += '</div>';
+
+        if (city.mobilized && (!city.isOccupied || city.isAnnexed)) {
+          const buildable = Object.values(UNIT_CATALOG).filter((u) => u.id !== 'insurgent_militia' && (!u.requiresResearch || unlocked.has(u.requiresResearch)));
+          html +=
+            '<div class="sec-title">Mobilize Unit</div>' +
+            '<div style="display:flex;gap:6px;align-items:center">' +
+            '<select id="selUnitType" class="form-field" style="margin:0;flex:1">' +
+            buildable.map((u) => '<option value="' + escHtml(u.id) + '">' + escHtml(u.name) + ' (' + fmtCost(u.cost) + ')</option>').join('') +
+            '</select><button class="btn-primary" id="btnQueueUnit" style="min-height:44px;padding:0 14px;flex-shrink:0">Build</button></div>';
+        }
+        if (queue.length) {
+          html += '<div class="sec-title">Production Queue (' + queue.length + ')</div>' + queue.map((q) =>
+            '<div class="list-item"><div class="list-main"><div class="list-title">' + escHtml(UNIT_CATALOG[q.unitType]?.name || q.unitType) + '</div><div class="list-meta">' + Math.ceil(q.hoursRemaining) + 'h remaining</div></div></div>'
+          ).join('');
+        }
       }
+      html += '</div>';
     }
+
+    html += '<div class="sec-title">Stationed Units (' + unitsHere.length + ')</div>';
+    html += unitsHere.length ? unitsHere.map((u) => renderUnitRow(u)).join('') : '<div class="card" style="color:var(--muted);font-size:12px">No units stationed in this province.</div>';
+    sheetBody.innerHTML = html;
+
+    $('btnHighway')?.addEventListener('click', () => {
+      const res = hasHwy
+        ? engine.demolishMilitaryHighway(state.playerNationId, prov.id)
+        : engine.buildMilitaryHighway(state.playerNationId, prov.id);
+      showToast(res.ok ? (hasHwy ? 'Military Highway demolished' : 'Military Highway built (+50% speed)!') : (res.error || 'Failed'), !res.ok);
+      refreshAll(); saveGame();
+    });
+    $('btnMobCity')?.addEventListener('click', () => {
+      const res = engine.mobilizeCity(state.playerNationId, city.id);
+      showToast(res.ok ? 'Mobilization started in ' + city.name + ' (24h)' : (res.error || 'Failed'), !res.ok);
+      refreshAll(); saveGame();
+    });
+    $('btnAnnexCity')?.addEventListener('click', () => {
+      const res = engine.startCityAnnexation(state.playerNationId, city.id);
+      showToast(res.ok ? '10-day annexation started in ' + city.name : (res.error || 'Failed'), !res.ok);
+      refreshAll(); saveGame();
+    });
+    sheetBody.querySelectorAll('[data-upg]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.upgradeBuilding(state.playerNationId, city.id, b.dataset.upg);
+        showToast(res.ok ? 'Upgraded ' + b.dataset.upg + ' in ' + city.name : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+    $('btnQueueUnit')?.addEventListener('click', () => {
+      const ut = $('selUnitType')?.value;
+      if (!ut) return;
+      const res = engine.queueUnit(state.playerNationId, city.id, ut);
+      showToast(res.ok ? 'Queued ' + (UNIT_CATALOG[ut]?.name || ut) : (res.error || 'Cannot build unit'), !res.ok);
+      refreshAll(); saveGame();
+    });
+    bindUnitRowActions();
   }
 
-  function terrainSummary(code) {
-    const list = provsByCountry[code] || [];
-    const tot = list.reduce((a, p) => a + (p.a || 1), 0) || 1;
-    const by = {};
-    for (const p of list) by[p.t] = (by[p.t] || 0) + (p.a || 1);
-    return Object.entries(by).sort((a, b) => b[1] - a[1])
-      .map(([t, a]) => TERRAINS[t].label + ' ' + Math.round(a / tot * 100) + '%').join(' · ');
+  function renderMapSheet() {
+    sheetTitle.textContent = 'Map & Command';
+    sheetSub.textContent = 'View mode, layers, 4-leader roster & match controls';
+    const allNations = Object.values(engine.state.nations).sort((a, b) => (b.militaryPower || 0) - (a.militaryPower || 0));
+
+    sheetBody.innerHTML = [
+      '<div class="sec-title">Map View</div>',
+      '<div class="seg-bar">',
+      '<button class="' + (state.view === 'political' ? 'active' : '') + '" data-set-view="political">Political</button>',
+      '<button class="' + (state.view === 'tactical' ? 'active' : '') + '" data-set-view="tactical">Tactical (Allies/Enemies)</button>',
+      '</div>',
+      '<div class="sec-title">Layers</div><div class="btn-row">',
+      ['satellite', 'provinces', 'cities', 'labels', 'routes'].map((l) =>
+        '<button class="' + (state.layers[l] ? 'btn-primary' : 'btn-ghost') + '" data-toggle-layer="' + l + '">' + (state.layers[l] ? '✓ ' : '') + l[0].toUpperCase() + l.slice(1) + '</button>'
+      ).join(''),
+      '</div>',
+      '<div class="sec-title">4-Leader Match Roster</div>',
+      Object.entries(LEADER_ROSTER).map(([code, info]) =>
+        '<div class="list-item"><div class="list-main">' +
+        '<div class="list-title">' + escHtml(countryById[code]?.n || code) + ' (' + code + ') <span class="badge ' + (code === state.playerNationId ? 'you' : 'gold') + '">' + info.badge + '</span></div>' +
+        '<div class="list-meta">' + escHtml(info.commander) + ' · ' + escHtml(info.role) + '</div></div>' +
+        '<div class="list-actions"><button class="' + (code === state.playerNationId ? 'btn-ally' : 'btn-ghost') + '" data-pick-nation="' + code + '">' + (code === state.playerNationId ? 'Active' : 'Control') + '</button></div></div>'
+      ).join(''),
+      '<div class="sec-title">Switch / Spectate Any Nation</div>',
+      '<div style="display:flex;gap:6px"><select id="selAnyNation" class="form-field" style="margin:0;flex:1">',
+      allNations.map((n) => '<option value="' + escHtml(n.id) + '"' + (n.id === state.playerNationId ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + escHtml(n.id) + ')</option>').join(''),
+      '</select><button class="btn-primary" id="btnSwitchAny" style="min-height:44px;padding:0 14px">Go</button></div>',
+      '<div class="sec-title">Match Clock &amp; Controls</div>',
+      '<div class="btn-row"><button class="btn-primary" id="btnStepDay">⏩ Advance +1 Day</button><button class="btn-ghost" id="btnResetCam">🌍 Reset Camera</button></div>',
+      '<div class="btn-row"><button class="btn-ally" id="btnSaveNow">💾 Save Match</button><button class="btn-danger" id="btnNewMatch">🔄 New Match</button></div>',
+      '<div class="sec-title">Legend</div>',
+      '<div class="card swatches">',
+      '<div class="sw"><i style="background:#1f8fff"></i>Your Territory</div>',
+      '<div class="sw"><i style="background:#2f7fe0"></i>Coalition / Ally</div>',
+      '<div class="sw"><i style="background:#e0342f"></i>At-War Enemy</div>',
+      '<div class="sw"><i style="background:#ffb627"></i>Military Highway (+50%)</div>',
+      '<div class="sw"><i style="background:#ffd45a"></i>Capital City</div>',
+      '<div class="sw"><i style="background:#9fe6ff"></i>Maritime Lane / Port</div>',
+      '</div>',
+    ].join('');
+
+    sheetBody.querySelectorAll('[data-set-view]').forEach((b) => {
+      b.addEventListener('click', () => { setView(b.dataset.setView); renderMapSheet(); });
+    });
+    sheetBody.querySelectorAll('[data-toggle-layer]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const l = b.dataset.toggleLayer;
+        state.layers[l] = !state.layers[l];
+        if (l === 'satellite') { satSprite.visible = state.layers.satellite; drawFallbackLand(); }
+        if (l === 'provinces') drawProvBorders();
+        applyCam();
+        renderMapSheet();
+      });
+    });
+    sheetBody.querySelectorAll('[data-pick-nation]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.playerNationId = b.dataset.pickNation;
+        engine.playerNationId = state.playerNationId;
+        showToast('Switched command to ' + state.playerNationId);
+        refreshAll(); saveGame();
+      });
+    });
+    $('btnSwitchAny')?.addEventListener('click', () => {
+      const code = $('selAnyNation')?.value;
+      if (!code) return;
+      state.playerNationId = code;
+      engine.playerNationId = code;
+      showToast('Switched command to ' + code);
+      refreshAll(); saveGame();
+    });
+    $('btnStepDay')?.addEventListener('click', () => {
+      engine.fastForwardDays(1);
+      refreshAll(); saveGame();
+      showToast('Advanced +1 in-game day');
+    });
+    $('btnResetCam')?.addEventListener('click', () => { resetView(); closeSheet(); });
+    $('btnSaveNow')?.addEventListener('click', () => { saveGame(); showToast('Match saved to device'); });
+    $('btnNewMatch')?.addEventListener('click', () => {
+      localStorage.removeItem(SAVE_KEY);
+      engine = createEngine(mapBundle, { playerNationId: 'USA', seed: 2026 });
+      state.playerNationId = 'USA';
+      applyLaunchCouncilStartup(engine);
+      bindEngineEvents();
+      saveGame();
+      refreshAll();
+      showToast('Fresh WW3 Launch Council match started!');
+    });
+  }
+
+  function renderForcesSheet() {
+    const nv = engine.getNationView(state.playerNationId);
+    const units = nv?.units || [];
+    const citiesList = nv?.cities || [];
+    sheetTitle.textContent = 'Forces — ' + state.playerNationId;
+    sheetSub.textContent = units.length + ' active unit(s) · ' + citiesList.length + ' cities';
+
+    let html = '<div class="sec-title">Active Units (' + units.length + ')</div>';
+    html += units.length ? units.slice(0, 60).map((u) => renderUnitRow(u)).join('') : '<div class="card" style="color:var(--muted)">No active units. Mobilize units from your cities below.</div>';
+    html += '<div class="sec-title">Your Cities (' + citiesList.length + ')</div>';
+    html += citiesList.map((c) =>
+      '<div class="list-item"><div class="list-main">' +
+      '<div class="list-title">' + (c.isCapital ? '★ ' : '') + escHtml(c.name) + '</div>' +
+      '<div class="list-meta">' + (c.mobilized ? 'Mobilized' : 'Unmobilized') + ' · Airbase L' + (c.buildings?.airbase || 0) + ' · Queue: ' + (c.productionQueue || []).length + '</div></div>' +
+      '<div class="list-actions"><button class="btn-primary" data-inspect-prov="' + escHtml(c.provinceId) + '">Manage</button></div></div>'
+    ).join('');
+
+    sheetBody.innerHTML = html;
+    bindUnitRowActions();
+    sheetBody.querySelectorAll('[data-inspect-prov]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const p = provById[b.dataset.inspectProv];
+        if (!p) return;
+        focusWorld(p.x, p.y, 2.5);
+        showSelection({ level: 'province', country: countryById[overlay.provinceOwners[p.id] || p.c], obj: p });
+      });
+    });
+  }
+
+  function renderResearchSheet() {
+    const rt = engine.getResearchTree(state.playerNationId);
+    const snap = engine.getStateSnapshot();
+    const unlocked = new Set(rt.unlocked || []);
+    const activeList = rt.active || [];
+    const activeIds = new Set(activeList.map((a) => a.techId));
+
+    sheetTitle.textContent = 'Research & Doctrine';
+    sheetSub.textContent = 'Day ' + snap.clock.day + ' · ' + unlocked.size + ' unlocked · ' + activeList.length + ' in progress';
+
+    let html = '<div class="chip-bar">' +
+      Object.entries(CAT_LABELS).map(([k, lbl]) =>
+        '<button class="' + (state.researchCat === k ? 'active' : '') + '" data-rcat="' + k + '">' + lbl + '</button>'
+      ).join('') + '</div>';
+
+    if (activeList.length) {
+      html += '<div class="sec-title">In Progress</div>' + activeList.map((a) => {
+        const tech = rt.tree[a.techId];
+        const total = tech?.hours || 12;
+        const pct = Math.min(100, Math.max(5, Math.round(((total - a.hoursRemaining) / total) * 100)));
+        return '<div class="card"><div style="display:flex;justify-content:space-between"><strong>' + escHtml(tech?.name || a.techId) + '</strong><span>' + Math.ceil(a.hoursRemaining) + 'h left</span></div><div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div></div>';
+      }).join('');
+    }
+
+    const techs = Object.values(rt.tree).filter((t) => t.category === state.researchCat);
+    html += '<div class="sec-title">' + CAT_LABELS[state.researchCat] + ' Branch</div>';
+    html += techs.map((t) => {
+      const isDone = unlocked.has(t.id);
+      const isAct = activeIds.has(t.id);
+      const prereqsOk = (t.prereqs || []).every((p) => unlocked.has(p));
+      const dayOk = snap.clock.day >= (t.minDay || 1);
+      const canStart = !isDone && !isAct && prereqsOk && dayOk;
+      return '<div class="list-item"><div class="list-main">' +
+        '<div class="list-title">' + escHtml(t.name) + ' <span class="badge ' + (isDone ? 'ally' : isAct ? 'gold' : 'neutral') + '">T' + t.tier + '</span></div>' +
+        '<div class="list-meta">Min Day ' + t.minDay + ' · ' + t.hours + 'h · ' + fmtCost(t.cost) + (t.prereqs?.length ? ' · Req: ' + t.prereqs.map((p) => rt.tree[p]?.name || p).join(', ') : '') + '</div></div>' +
+        '<div class="list-actions">' +
+        (isDone ? '<span class="badge ally">Done</span>' : isAct ? '<span class="badge gold">Active</span>' : '<button class="btn-primary" data-start-tech="' + escHtml(t.id) + '"' + (canStart ? '' : ' disabled') + '>Research</button>') +
+        '</div></div>';
+    }).join('');
+
+    sheetBody.innerHTML = html;
+    sheetBody.querySelectorAll('[data-rcat]').forEach((b) => {
+      b.addEventListener('click', () => { state.researchCat = b.dataset.rcat; renderResearchSheet(); });
+    });
+    sheetBody.querySelectorAll('[data-start-tech]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.startResearch(state.playerNationId, b.dataset.startTech);
+        showToast(res.ok ? 'Research started: ' + (RESEARCH_TREE[b.dataset.startTech]?.name || b.dataset.startTech) : (res.error || 'Cannot start research'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+  }
+
+  function renderCoalitionSheet() {
+    const coals = engine.getCoalitions();
+    const myNation = engine.state.nations[state.playerNationId];
+    const myCoalId = myNation?.coalitionId || null;
+
+    sheetTitle.textContent = 'Global Coalitions';
+    sheetSub.textContent = myCoalId ? 'Member of ' + (engine.state.coalitions[myCoalId]?.name || myCoalId) : 'Non-Aligned / Independent';
+
+    let html = '';
+    for (const col of coals) {
+      const isMember = col.members.includes(state.playerNationId);
+      const isLeader = col.leaderId === state.playerNationId;
+      const reserveMoney = col.reserve?.money ?? 0;
+      const pending = col.pendingApplications || [];
+
+      html +=
+        '<div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px"><div>' +
+        '<div class="list-title">' + escHtml(col.name) + '</div>' +
+        '<div class="list-meta">Leader: <strong>' + escHtml(col.leaderId) + '</strong> · ' + col.members.length + ' members · 10% Reserve: 💰' + fmtNum(reserveMoney) + '</div>' +
+        '</div>' + (isMember ? '<span class="badge you">MEMBER</span>' : '') + '</div>' +
+        '<div class="list-meta" style="margin-top:6px">' + col.members.slice(0, 14).join(', ') + (col.members.length > 14 ? ' +' + (col.members.length - 14) + ' more' : '') + '</div>';
+
+      if (pending.length && isMember) {
+        html += '<div class="sec-title">Pending Applications (' + pending.length + ')</div>';
+        for (const appReq of pending) {
+          const appId = appReq.nationId || appReq;
+          html +=
+            '<div class="list-item"><div class="list-main">' +
+            '<div class="list-title">' + escHtml(countryById[appId]?.n || appId) + ' (' + escHtml(appId) + ')</div>' +
+            '<div class="list-meta">Leader approved: ' + (appReq.leaderApproved ? 'Yes' : 'Pending') + ' · Majority poll</div></div><div class="list-actions">' +
+            (isLeader && !appReq.leaderApproved ? '<button class="btn-ally" data-approve-app="' + escHtml(col.id) + '|' + escHtml(appId) + '">Approve</button>' : '') +
+            (appReq.leaderApproved ? '<button class="btn-primary" data-vote-app="' + escHtml(col.id) + '|' + escHtml(appId) + '|1">Vote Yes</button>' : '') +
+            '</div></div>';
+        }
+      }
+
+      html += '<div class="btn-row">';
+      if (isMember) html += '<button class="btn-danger" data-leave-coal="1">Leave Coalition (50% Refund)</button>';
+      else if (!myCoalId) html += '<button class="btn-primary" data-join-coal="' + escHtml(col.id) + '">Request Admission</button>';
+      html += '</div></div>';
+    }
+
+    sheetBody.innerHTML = html;
+    sheetBody.querySelectorAll('[data-join-coal]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.applyToCoalition(state.playerNationId, b.dataset.joinCoal);
+        showToast(res.ok ? 'Coalition admission requested' : (res.error || 'Request failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+    sheetBody.querySelectorAll('[data-leave-coal]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.leaveCoalition(state.playerNationId);
+        showToast(res.ok ? 'Left coalition (50% reserve refunded)' : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+    sheetBody.querySelectorAll('[data-approve-app]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const [cid, aid] = b.dataset.approveApp.split('|');
+        const res = engine.approveCoalitionApplication(cid, aid, state.playerNationId);
+        showToast(res.ok ? 'Approved ' + aid + ' for majority poll' : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+    sheetBody.querySelectorAll('[data-vote-app]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const [cid, aid, v] = b.dataset.voteApp.split('|');
+        const res = engine.castCoalitionVote(cid, aid, state.playerNationId, v === '1');
+        showToast(res.ok ? 'Vote cast for ' + aid : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+  }
+
+  function renderUNSheet() {
+    sheetTitle.textContent = 'UN & World News';
+    sheetSub.textContent = 'Live intelligence feed & diplomatic channels';
+
+    const news = engine.getNewspaper().slice().reverse();
+    const msgs = engine.getUNMessages({ viewerNationId: state.playerNationId }).slice().reverse();
+    const peaceOffers = engine.getPeaceOffers(state.playerNationId);
+    const nationsList = Object.values(engine.state.nations).sort((a, b) => a.name.localeCompare(b.name));
+
+    let html =
+      '<div class="seg-bar">' +
+      '<button class="' + (state.unSubTab === 'news' ? 'active' : '') + '" data-un-sub="news">📰 Newspaper (' + news.length + ')</button>' +
+      '<button class="' + (state.unSubTab === 'diplomacy' ? 'active' : '') + '" data-un-sub="diplomacy">🇺🇳 UN Diplomacy (' + msgs.length + ')</button>' +
+      '</div>';
+
+    if (state.unSubTab === 'news') {
+      html += news.slice(0, 40).map((a) =>
+        '<div class="news-card ' + escHtml(a.severity || '') + ' ' + escHtml(a.category || '') + '">' +
+        '<div class="news-head">' + escHtml(a.headline) + '</div>' +
+        '<div class="news-meta">Day ' + a.day + ' · ' + String(a.hour || 0).padStart(2, '0') + ':00 · ' + escHtml((a.category || 'global').toUpperCase()) + (a.nationsInvolved?.length ? ' · ' + a.nationsInvolved.join(', ') : '') + '</div>' +
+        '<div class="news-body">' + escHtml(a.body) + '</div></div>'
+      ).join('') || '<div class="card">No news bulletins yet.</div>';
+    } else {
+      if (peaceOffers.length) {
+        html += '<div class="sec-title">Pending Peace Offers</div>' + peaceOffers.map((o) =>
+          '<div class="list-item"><div class="list-main"><div class="list-title">' + escHtml(o.fromId) + ' ⇄ ' + escHtml(o.toId) + '</div><div class="list-meta">Proposed Day ' + (o.day || 1) + '</div></div>' +
+          (o.toId === state.playerNationId
+            ? '<div class="list-actions"><button class="btn-ally" data-acc-peace="' + escHtml(o.fromId) + '">Accept</button><button class="btn-danger" data-rej-peace="' + escHtml(o.fromId) + '">Reject</button></div>'
+            : '<span class="badge neutral">Sent</span>') + '</div>'
+        ).join('');
+      }
+
+      html +=
+        '<div class="sec-title">Send UN Communiqué</div>' +
+        '<div class="card">' +
+        '<select id="unScope" class="form-field">' +
+        '<option value="public">Public UN Statement (All Nations)</option>' +
+        '<option value="coalition">Coalition Channel (Allies Only)</option>' +
+        '<option value="bilateral">Private Bilateral Message</option>' +
+        '</select>' +
+        '<select id="unRecipient" class="form-field hidden">' +
+        nationsList.map((n) => '<option value="' + escHtml(n.id) + '">' + escHtml(n.name) + ' (' + escHtml(n.id) + ')</option>').join('') +
+        '</select>' +
+        '<input id="unSubject" class="form-field" placeholder="Headline / Subject" />' +
+        '<textarea id="unBody" class="form-field" placeholder="Write diplomatic statement or private message…"></textarea>' +
+        '<button id="btnSendUN" class="btn-primary btn-full">Send Communiqué</button></div>' +
+        '<div class="sec-title">Diplomatic Feed</div>' +
+        (msgs.slice(0, 35).map((m) =>
+          '<div class="news-card diplomacy"><div class="news-head">' + escHtml(m.subject) + '</div>' +
+          '<div class="news-meta">' + escHtml(m.senderId) + ' · ' + escHtml(m.scope.toUpperCase()) + (m.recipientId ? ' → ' + escHtml(m.recipientId) : '') + ' · Day ' + m.day + ' ' + String(m.hour || 0).padStart(2, '0') + ':00</div>' +
+          '<div class="news-body">' + escHtml(m.body) + '</div></div>'
+        ).join('') || '<div class="card">No UN messages yet.</div>');
+    }
+
+    sheetBody.innerHTML = html;
+    sheetBody.querySelectorAll('[data-un-sub]').forEach((b) => {
+      b.addEventListener('click', () => { state.unSubTab = b.dataset.unSub; renderUNSheet(); });
+    });
+    const sc = $('unScope');
+    if (sc) sc.addEventListener('change', () => $('unRecipient')?.classList.toggle('hidden', sc.value !== 'bilateral'));
+    $('btnSendUN')?.addEventListener('click', () => {
+      const scope = $('unScope')?.value || 'public';
+      const recipientId = scope === 'bilateral' ? $('unRecipient')?.value : null;
+      const subject = ($('unSubject')?.value || '').trim() || 'Diplomatic Statement';
+      const body = ($('unBody')?.value || '').trim();
+      if (!body) { showToast('Enter a message body first', true); return; }
+      const res = engine.postUNMessage({ senderId: state.playerNationId, scope, recipientId, subject, body });
+      if (res.ok && scope === 'public') {
+        engine.publishArticle({ category: 'diplomacy', headline: state.playerNationId + ': ' + subject, body, nationsInvolved: [state.playerNationId] });
+      }
+      showToast(res.ok ? 'Communiqué transmitted' : (res.error || 'Failed'), !res.ok);
+      refreshAll(); saveGame();
+    });
+    sheetBody.querySelectorAll('[data-acc-peace]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.acceptPeace(state.playerNationId, b.dataset.accPeace);
+        showToast(res.ok ? 'Peace signed with ' + b.dataset.accPeace : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
+    sheetBody.querySelectorAll('[data-rej-peace]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.rejectPeace(state.playerNationId, b.dataset.rejPeace);
+        showToast(res.ok ? 'Peace offer rejected' : (res.error || 'Failed'), !res.ok);
+        refreshAll(); saveGame();
+      });
+    });
   }
 
   function showSelection(sel) {
     state.selected = sel;
     drawSelection();
-    if (!sel) {
-      inspector.classList.add('hidden');
-      tacBtn.classList.add('hidden');
-      hwyBox.classList.add('hidden');
-      updateScaledElements();
+    updateSelectionLabels();
+    updateSeaLabels(cam.scale / fitScale());
+    if (sel) openSheet('inspector');
+    else if (state.activeTab === 'inspector') closeSheet();
+  }
+
+  function handleTap(sx, sy) {
+    const wx = cam.x + sx / cam.scale;
+    const wy = cam.y + sy / cam.scale;
+    const hit = pick(wx, wy);
+
+    if (state.orderMode) {
+      const ord = state.orderMode;
+      if (!hit) { setOrderMode(null); return; }
+      if (ord.kind === 'move') {
+        const targetId = hit.obj.id;
+        const res = engine.moveUnit(ord.unitId, targetId);
+        showToast(res.ok ? ord.unitName + ' ordered to ' + (hit.obj.n || targetId) : (res.error || 'Cannot move there'), !res.ok);
+      } else if (ord.kind === 'airlift') {
+        const destCity = Object.values(engine.state.cities).find((c) => c.provinceId === hit.obj.id);
+        if (!destCity) {
+          showToast('Tap a province containing an owned/allied Level-2 Airbase city', true);
+          return;
+        }
+        const res = engine.airTransportUnit(ord.unitId, destCity.id);
+        showToast(res.ok ? 'Airlifting ' + ord.unitName + ' to ' + destCity.name : (res.error || 'Airlift failed'), !res.ok);
+      }
+      setOrderMode(null);
+      refreshAll(); saveGame();
       return;
     }
-    urbanNote.classList.add('hidden');
-    promptEl.classList.add('hidden');
-    backBtn.classList.add('hidden');
-    terrainRow.classList.remove('hidden');
-    statsEl.classList.remove('hidden');
-    nearEl.classList.remove('hidden');
 
-    if (sel.level === 'country') {
-      const c = sel.country;
-      const np = (provsByCountry[c.c] || []).length;
-      const nc = (citiesByCountry[c.c] || []).length;
-      $('inspKind').textContent = 'Country';
-      $('inspName').textContent = c.n;
-      $('inspCountry').textContent = np + (np === 1 ? ' province' : ' provinces') + ' · ' + nc + (nc === 1 ? ' major city' : ' major cities');
-      terrainRow.classList.add('hidden');
-      statsEl.classList.add('hidden');
-      nearLabel.textContent = 'Terrain';
-      $('inspNear').textContent = terrainSummary(c.c) || '—';
-      promptEl.textContent = 'Tap a province or city inside ' + c.n + ' to inspect it.';
-      promptEl.classList.remove('hidden');
-    } else if (sel.level === 'sea') {
-      const o = sel.obj;
-      const terr = TERRAINS[o.t];
-      $('inspKind').textContent = 'Sea Zone';
-      $('inspName').textContent = sel.name;
-      $('inspCountry').textContent = terr.label + ' · international waters';
-      $('inspSwatch').style.background = terr.color;
-      $('inspTerrain').textContent = terr.label;
-      $('inspMove').textContent = terr.move.toFixed(2) + '×';
-      $('inspDef').textContent = terr.defense.toFixed(2) + '×';
-      nearLabel.textContent = 'Nearby major cities';
-      $('inspNear').textContent = (o.nc && o.nc.length) ? o.nc.join(', ') : '—';
-    } else {
-      const o = sel.obj;
-      const c = sel.country;
-      const isCity = sel.level === 'city';
-      const terr = isCity ? TERRAINS.urban : TERRAINS[o.t];
-      $('inspKind').textContent = isCity ? 'City' : 'Province';
-      $('inspName').textContent = isCity ? sel.urban.n : o.n;
-      $('inspCountry').textContent = isCity ? o.n + ' · ' + c.n : c.n;
-      $('inspSwatch').style.background = terr.color;
-      $('inspTerrain').textContent = isCity ? 'Urban district' : terr.label;
-      $('inspMove').textContent = terr.move.toFixed(2) + '×';
-      $('inspDef').textContent = terr.defense.toFixed(2) + '×';
-      nearLabel.textContent = 'Nearby major cities';
-      $('inspNear').textContent = (o.nc && o.nc.length) ? o.nc.join(', ') : '—';
-      if (isCity) {
-        const pt = TERRAINS[o.t];
-        urbanNote.textContent = 'Surrounding province: ' + pt.label + ' · move ' + pt.move.toFixed(2) + '× · defense ' + pt.defense.toFixed(2) + '×' +
-          (sel.urban.pop ? ' · population ' + (sel.urban.pop / 1e6).toFixed(1) + 'M' : '');
-        urbanNote.classList.remove('hidden');
-      }
-      backBtn.textContent = '← Back to ' + c.n;
-      backBtn.classList.remove('hidden');
+    if (!hit) { showSelection(null); return; }
+    if (hit.kind === 'sea') {
+      showSelection({ level: 'sea', obj: hit.obj, name: seaNameForZone(hit.obj) });
+      return;
     }
-    refreshHwyBox();
-    inspector.classList.remove('hidden');
-    refreshTacBtn();
-    updateScaledElements();
+    const ownerId = overlay.provinceOwners[hit.obj.id] || hit.obj.c;
+    const c = countryById[ownerId] || countryById[hit.obj.c];
+    const cur = state.selected;
+    const sameCountry = cur && cur.country && cur.country.c === c.c;
+    if (!sameCountry) {
+      showSelection({ level: 'country', country: c });
+    } else if (hit.urban) {
+      showSelection({ level: 'city', country: c, obj: hit.obj, urban: hit.urban });
+    } else {
+      showSelection({ level: 'province', country: c, obj: hit.obj });
+    }
   }
 
-  // two-step drill-down: first tap selects the country, second tap inside it selects the province / city
-  function handleTap(wx, wy) {
-    const hit = pick(wx, wy);
-    const sel = state.selected;
-    if (!hit) { showSelection(null); return; }
-    if (hit.kind === 'sea') { showSelection({ level: 'sea', obj: hit.obj, name: seaNameForZone(hit.obj) }); return; }
-    const code = hit.obj.c;
-    const country = countryById[code];
-    const selCountry = sel && sel.level !== 'sea' ? sel.country.c : null;
-    if (selCountry !== code) { showSelection({ level: 'country', country }); return; }
-    if (hit.urban) showSelection({ level: 'city', country, obj: hit.obj, urban: hit.urban });
-    else showSelection({ level: 'province', country, obj: hit.obj });
-  }
-  // compatibility helper used by earlier verification scripts
-  function showInspector(hit) {
-    if (!hit) { showSelection(null); return; }
-    if (hit.kind === 'sea') { showSelection({ level: 'sea', obj: hit.obj, name: seaNameForZone(hit.obj) }); return; }
-    const country = countryById[hit.obj.c];
-    if (hit.urban) showSelection({ level: 'city', country, obj: hit.obj, urban: hit.urban });
-    else showSelection({ level: 'province', country, obj: hit.obj });
-  }
-
-  backBtn.addEventListener('click', () => {
-    const sel = state.selected;
-    if (sel && sel.country) showSelection({ level: 'country', country: sel.country });
-  });
-
-  const STATUS_CYCLE = ['neutral', 'you', 'ally', 'enemy'];
-  tacBtn.addEventListener('click', () => {
-    const sel = state.selected;
-    if (!sel || sel.level === 'sea') return;
-    const code = sel.country.c;
-    const cur = tactical[code] || 'neutral';
-    tactical[code] = STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length];
+  function setView(v) {
+    state.view = v;
     drawPolitical();
-    drawUrban();
-    refreshTacBtn();
-  });
-
-
-  // ---------- military highways (buildable upgrade, persisted in localStorage) ----------
-  const hwyBox = document.getElementById('hwyBox');
-  const hwyBtn = document.getElementById('hwyBtn');
-  function fmt(x) { return x.toFixed(2) + '×'; }
-  function refreshHwyBox() {
-    const sel = state.selected;
-    if (!sel || (sel.level !== 'province' && sel.level !== 'city')) { hwyBox.classList.add('hidden'); return; }
-    const prov = sel.obj;
-    const links = roadsByProv[prov.id] || [];
-    const built = state.highways.has(prov.id);
-    const terr = sel.level === 'city' ? TERRAINS.urban : TERRAINS[prov.t];
-    const base = terr.move;
-    const eff = built ? base * HIGHWAY_BONUS : base;
-    const upgraded = links.filter((i) => state.highways.has(roads[i].a) || state.highways.has(roads[i].b)).length;
-    const isPort = !!portsByProv[prov.id];
-    $('hwyLinks').textContent = links.length
-      ? links.length + (links.length === 1 ? ' road link' : ' road links') + (upgraded ? ' · ' + upgraded + ' highway' : '')
-      : (isPort ? 'No road links · port' : 'No road links');
-    const sp = $('hwySpeed');
-    sp.textContent = built ? fmt(base) + ' → ' + fmt(eff) + ' (+50%)' : fmt(base);
-    sp.classList.toggle('built', built);
-    $('hwyNote').textContent = built
-      ? 'Military Highway built: connected road links upgraded, travel time cut by ' + Math.round((1 - 1 / HIGHWAY_BONUS) * 100) + '%.'
-      : (links.length ? 'Standard roads: baseline terrain speed. Build a Military Highway for a ' + HIGHWAY_BONUS.toFixed(1) + '× travel speed bonus.'
-        : 'No connecting roads in this province.');
-    hwyBtn.textContent = built ? 'Demolish Military Highway' : 'Build Military Highway';
-    hwyBtn.classList.toggle('built', built);
-    hwyBtn.disabled = !built && links.length === 0;
-    hwyBtn.style.opacity = hwyBtn.disabled ? '0.45' : '1';
-    hwyBox.classList.remove('hidden');
+    buildUrbanOnce();
   }
-  hwyBtn.addEventListener('click', () => {
-    const sel = state.selected;
-    if (!sel || (sel.level !== 'province' && sel.level !== 'city')) return;
-    const id = sel.obj.id;
-    if (state.highways.has(id)) state.highways.delete(id);
-    else state.highways.add(id);
-    saveHighways();
-    drawRoutes(true);
-    refreshHwyBox();
-  });
 
-  // ---------- input: mouse + touch ----------
-  const canvas = app.canvas;
+  function refreshAll() {
+    overlay = engine.getMapOverlayState();
+    drawPolitical();
+    rebuildUnitAndWarLayers();
+    drawRoutes(true);
+    updateScaledElements();
+    renderHUD();
+    renderActiveSheet();
+  }
+
   const pointers = new Map();
-  let dragStart = null, moved = false, pinchDist = 0, pinchMid = null;
+  let dragStart = null, moved = false, pinchPrev = null;
+  const canvas = app.canvas;
 
   canvas.addEventListener('pointerdown', (e) => {
-    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
-      dragStart = { x: e.clientX, y: e.clientY };
+      dragStart = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y };
       moved = false;
-      canvas.classList.add('dragging');
+      pinchPrev = null;
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
-      pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
-      pinchMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      pinchPrev = { dist: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
       moved = true;
     }
-    hideHint();
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    if (e.pointerType === 'mouse') updateCoords(e.clientX - rect.left, e.clientY - rect.top);
     if (!pointers.has(e.pointerId)) return;
-    const prev = pointers.get(e.pointerId);
-    const cur = { x: e.clientX, y: e.clientY };
-    pointers.set(e.pointerId, cur);
-    if (pointers.size === 1) {
-      const dx = cur.x - prev.x, dy = cur.y - prev.y;
-      if (dragStart && Math.hypot(cur.x - dragStart.x, cur.y - dragStart.y) > 6) moved = true;
-      if (moved) {
-        cam.x -= dx / cam.scale;
-        cam.y -= dy / cam.scale;
-        applyCam();
-      }
-    } else if (pointers.size === 2) {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1 && dragStart) {
+      const dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 6) moved = true;
+      cam.x = dragStart.cx - dx / cam.scale;
+      cam.y = dragStart.cy - dy / cam.scale;
+      applyCam();
+    } else if (pointers.size === 2 && pinchPrev) {
       const [a, b] = [...pointers.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      if (pinchMid) {
-        cam.x -= (mid.x - pinchMid.x) / cam.scale;
-        cam.y -= (mid.y - pinchMid.y) / cam.scale;
-      }
-      if (pinchDist > 0 && d > 0) zoomAt(mid.x - rect.left, mid.y - rect.top, d / pinchDist);
-      else applyCam();
-      pinchDist = d;
-      pinchMid = mid;
-      moved = true;
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      if (pinchPrev.dist > 1) zoomAt(mx, my, dist / pinchPrev.dist);
+      cam.x -= (mx - pinchPrev.mx) / cam.scale;
+      cam.y -= (my - pinchPrev.my) / cam.scale;
+      applyCam();
+      pinchPrev = { dist, mx, my };
     }
   });
 
   function endPointer(e) {
     if (!pointers.has(e.pointerId)) return;
+    const wasSingleTap = pointers.size === 1 && !moved;
     pointers.delete(e.pointerId);
-    if (pointers.size < 2) { pinchDist = 0; pinchMid = null; }
-    canvas.classList.remove('dragging');
-    if (pointers.size === 0 && dragStart && !moved && e.type !== 'pointercancel') {
-      const rect = canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
-      const wx = cam.x + sx / cam.scale, wy = cam.y + sy / cam.scale;
-      handleTap(wx, wy);
-    }
+    if (pointers.size < 2) pinchPrev = null;
     if (pointers.size === 1) {
       const [p] = [...pointers.values()];
-      dragStart = { x: p.x, y: p.y };
+      dragStart = { x: p.x, y: p.y, cx: cam.x, cy: cam.y };
+    } else {
+      dragStart = null;
     }
-    if (pointers.size === 0) dragStart = null;
+    if (wasSingleTap) handleTap(e.clientX, e.clientY);
   }
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
-    zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
-    hideHint();
+    const factor = Math.pow(1.0016, -e.deltaY);
+    zoomAt(e.clientX, e.clientY, factor);
   }, { passive: false });
 
-  canvas.addEventListener('dblclick', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    zoomAt(e.clientX - rect.left, e.clientY - rect.top, 1.8);
-  });
-
-  document.addEventListener('gesturestart', (e) => e.preventDefault());
-
-  const coordsEl = document.getElementById('coords');
-  function updateCoords(sx, sy) {
-    const wx = cam.x + sx / cam.scale, wy = cam.y + sy / cam.scale;
-    const lon = wx / meta.scale - 180, lat = meta.latTop - wy / meta.scale;
-    if (lon < -180 || lon > 180 || lat < meta.latBottom || lat > meta.latTop) { coordsEl.textContent = ''; return; }
-    coordsEl.textContent = Math.abs(lat).toFixed(1) + '°' + (lat >= 0 ? 'N' : 'S') + '  ' + Math.abs(lon).toFixed(1) + '°' + (lon >= 0 ? 'E' : 'W');
-  }
-
-  let hintHidden = false;
-  function hideHint() {
-    if (hintHidden) return;
-    hintHidden = true;
-    setTimeout(() => document.getElementById('hint').classList.add('fade'), 4000);
-  }
-  setTimeout(() => document.getElementById('hint').classList.add('fade'), 9000);
-
-  // ---------- HUD ----------
-  document.getElementById('zoomIn').onclick = () => zoomAt(app.screen.width / 2, app.screen.height / 2, 1.5);
-  document.getElementById('zoomOut').onclick = () => zoomAt(app.screen.width / 2, app.screen.height / 2, 1 / 1.5);
-  document.getElementById('zoomReset').onclick = resetView;
-
-  const legend = document.getElementById('legend');
-  if (window.innerWidth <= 720) legend.classList.add('collapsed');
-  document.getElementById('legendBtn').onclick = () => legend.classList.toggle('collapsed');
-
-  const legendList = document.getElementById('legendList');
-  for (const key of ['plains', 'mountains', 'forests', 'deserts', 'urban', 'shallow_ocean', 'deep_ocean']) {
-    const t = TERRAINS[key];
-    const li = document.createElement('li');
-    li.innerHTML = '<span class="legend-name"><span class="swatch" style="background:' + t.color + '"></span>' + t.label + '</span>' +
-      '<span class="num">' + t.move.toFixed(2) + '×</span><span class="num">' + t.defense.toFixed(2) + '×</span>';
-    legendList.appendChild(li);
-  }
-
-  function setView(v) {
-    state.view = v;
-    document.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-    document.getElementById('tacLegend').classList.toggle('hidden', v !== 'tactical');
-    drawPolitical();
-    drawUrban();
-    refreshTacBtn();
-  }
-  document.querySelectorAll('.seg-btn').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
-
-  function applyLayerVisibility() {
-    satSprite.visible = state.layers.satellite;
-    landPatternLayer.visible = true;
-    drawFallbackLand();
-  }
-
-  document.querySelectorAll('.tog').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const layer = btn.dataset.layer;
-      state.layers[layer] = !state.layers[layer];
-      btn.classList.toggle('on', state.layers[layer]);
-      if (layer === 'satellite') applyLayerVisibility();
-      if (layer === 'provinces') drawProvBorders();
-      applyCam();
+  function bindEngineEvents() {
+    engine.on('tick', () => refreshAll());
+    engine.on('day_changed', () => { saveGame(); refreshAll(); });
+    engine.on('newspaper_published', () => {
+      if (state.activeTab !== 'un') { state.unreadNews++; renderHUD(); }
     });
-  });
+  }
+  bindEngineEvents();
 
-  document.querySelectorAll('.close').forEach((b) => {
-    b.addEventListener('click', () => {
-      if (b.dataset.close === 'legend') legend.classList.add('collapsed');
-      else showSelection(null);
-    });
+  let lastRealTs = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const dt = now - lastRealTs;
+    lastRealTs = now;
+    if (!engine.clock.paused) engine.step(dt);
+  }, 1000);
+
+  let pulseT = 0;
+  app.ticker.add((ticker) => {
+    if (!warPulses.length) return;
+    pulseT += ticker.deltaMS * 0.004;
+    const s = cam.scale;
+    for (const wp of warPulses) {
+      const k = (Math.sin(pulseT + wp.phase) + 1) * 0.5;
+      const r = (5 + k * 9) / s;
+      wp.g.clear();
+      wp.g.circle(0, 0, r).stroke({ color: 0xff3b4a, width: 2.2 / s, alpha: 0.9 - k * 0.65 });
+      wp.g.circle(0, 0, 3.2 / s).fill({ color: 0xff6b4a, alpha: 0.85 });
+    }
   });
 
   let lastW = window.innerWidth, lastH = window.innerHeight;
@@ -1334,18 +2036,26 @@ async function main() {
     }, 50);
   });
 
-  setView('political');
+  window.addEventListener('beforeunload', saveGame);
+
+  rebuildUnitAndWarLayers();
   resetView();
+  renderHUD();
 
-  const loading = document.getElementById('loading');
-  loading.classList.add('done');
-  setTimeout(() => loading.remove(), 500);
+  const loading = $('loading');
+  if (loading) {
+    loading.classList.add('done');
+    setTimeout(() => loading.remove(), 400);
+  }
 
-  window.OCW = { roads, lanes, ports, roadsByProv, drawRoutes, app, cam, provinces, zones, cities, countries, districts, pick, showInspector, showSelection, handleTap, state, resetView, focusBox, setView, tactical, countryAnchor, seaNameForZone };
+  window.OCW = {
+    engine, app, cam, state, provinces, zones, cities, countries, districts, roads, lanes, ports,
+    pick, showSelection, handleTap, resetView, focusBox, focusWorld, setView, openSheet, closeSheet, refreshAll, saveGame,
+  };
 }
 
 main().catch((err) => {
   console.error(err);
   const l = document.getElementById('loading');
-  if (l) l.innerHTML = '<div>Could not load the world map.</div><div style="font-size:11px">' + (err && err.message ? err.message : err) + '</div>';
+  if (l) l.innerHTML = '<div>Could not load Operation Cold War.</div><div style="font-size:11px;margin-top:6px">' + (err && err.message ? err.message : err) + '</div>';
 });
