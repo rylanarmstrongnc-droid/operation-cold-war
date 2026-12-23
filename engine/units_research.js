@@ -10,6 +10,17 @@ import {
   hasResources,
   spendResources,
 } from './economy.js';
+import {
+  doctrineCostFor,
+  doctrineTimeFor,
+  doctrineResearchTimeFor,
+  decorateUnit,
+  applySurpriseStrike,
+  doctrineCombatAdjust,
+  applyPlatformUpgrade,
+  surpriseBonusFor,
+  getUnitDisplayMeta,
+} from './platforms.js';
 
 export const TERRAIN_MODIFIERS = {
   plains: { move: 1.0, defense: 1.0 },
@@ -580,7 +591,8 @@ export function startResearch(state, nationId, techId, clock) {
   }
 
   spendResources(econ.resources, tech.cost);
-  const slot = { techId, hoursRemaining: tech.hours, totalHours: tech.hours };
+  const rHours = doctrineResearchTimeFor(nationId, tech, tech.hours);
+  const slot = { techId, hoursRemaining: rHours, totalHours: rHours };
   rState.active.push(slot);
   return { ok: true, slot };
 }
@@ -593,6 +605,10 @@ export function tickResearchHour(state, clock, eventsOut = []) {
       if (slot.hoursRemaining <= 0) {
         rState.unlocked.push(slot.techId);
         rState.active.splice(i, 1);
+        const doneTech = RESEARCH_TREE[slot.techId];
+        if (doneTech?.platformUpgrade) {
+          applyPlatformUpgrade(state, nationId, doneTech.platformUpgrade.unitType, doneTech.platformUpgrade.level);
+        }
         eventsOut.push({
           type: 'research_completed',
           nationId,
@@ -612,7 +628,7 @@ export function createUnitInstance(state, ownerId, unitType, locationId) {
   state._unitSeq = (state._unitSeq || 0) + 1;
   const id = `u_${ownerId}_${state._unitSeq}`;
   const loc = state.provinces[locationId] || state.seaZones?.[locationId];
-  return {
+  const created = {
     id,
     ownerId,
     type: unitType,
@@ -636,7 +652,10 @@ export function createUnitInstance(state, ownerId, unitType, locationId) {
     moveProgress: 0, // 0..1 progress to next waypoint
     embarked: false,
     status: 'idle', // 'idle' | 'moving' | 'combat'
+    level: 1,
+    stackSize: 1,
   };
+  return decorateUnit(state, created);
 }
 
 /**
@@ -727,19 +746,20 @@ export function queueUnitProduction(state, nationId, cityId, unitType) {
       };
     }
   }
-  if (!hasResources(econ.resources, tpl.cost)) {
+  const effCost = doctrineCostFor(nationId, unitType, tpl.cost);
+  if (!hasResources(econ.resources, effCost)) {
     return { ok: false, error: 'Insufficient resources for unit production' };
   }
 
-  spendResources(econ.resources, tpl.cost);
+  spendResources(econ.resources, effCost);
   if (!state.productionQueues[cityId]) state.productionQueues[cityId] = [];
   const job = {
     id: `prod_${cityId}_${Date.now()}_${state.productionQueues[cityId].length + 1}`,
     nationId,
     cityId,
     unitType,
-    hoursRemaining: tpl.productionHours,
-    totalHours: tpl.productionHours,
+    hoursRemaining: doctrineTimeFor(nationId, unitType, tpl.productionHours),
+    totalHours: doctrineTimeFor(nationId, unitType, tpl.productionHours),
   };
   state.productionQueues[cityId].push(job);
   return { ok: true, job };
@@ -1251,6 +1271,9 @@ export function resolveCombat(state, attacker, defender, adjacency, clock, event
     defenderDestroyed: defender.hp <= 0,
     attackerDestroyed: attacker.hp <= 0,
   };
+  applySurpriseStrike(state, attacker, defender, battleReport);
+  doctrineCombatAdjust(state, attacker, defender, battleReport);
+
   eventsOut.push(battleReport);
 
   if (defender.hp <= 0) delete state.units[defender.id];
@@ -1472,6 +1495,12 @@ export function splitUnitStack(state, nationId, unitId, ratio = 0.5) {
   newUnit.x = unit.x;
   newUnit.y = unit.y;
   newUnit.stackSize = Math.max(1, Math.floor((unit.stackSize || 1) / 2));
+  newUnit.level = unit.level || 1;
+  if (unit.servicedCount != null) {
+    newUnit.servicedCount = Math.max(1, Math.round(unit.servicedCount * clamped));
+    unit.servicedCount = Math.max(1, unit.servicedCount - newUnit.servicedCount);
+    newUnit.maxHp = unit.maxHp;
+  }
 
   unit.hp = remainHp;
   unit.stackSize = Math.max(1, (unit.stackSize || 1) - newUnit.stackSize);
@@ -1520,6 +1549,7 @@ export function mergeProvinceUnits(state, nationId, provinceId, unitIds = null) 
       }
       combinedHp = Number((combinedHp + other.hp).toFixed(2));
       combinedStack += other.stackSize || 1;
+      if (primary.servicedCount != null && other.servicedCount != null) primary.servicedCount += other.servicedCount;
       delete state.units[other.id];
       mergedCount += 1;
     }
@@ -1582,9 +1612,23 @@ export function getCombatPreview(state, graph, nationId, attackerIds, targetProv
   const lead = attackers[0];
   let etaHours = 0;
   let highwaySpeedBonus = false;
+  let transitMode = 'In Position';
+  let transitNote = '';
+  let reachable = true;
+  let crossesSea = false;
   if (lead.locationId !== targetProvinceId && graph) {
     const allowAmphib = state.nations[nationId]?.startingTransportUnlocked !== false;
     const path = findPath(state, graph, lead.locationId, targetProvinceId, lead.domain, allowAmphib);
+    transitMode = lead.domain === 'air' ? 'Air Sortie' : lead.domain === 'naval' ? 'Naval Transit' : 'Ground';
+    if (!path || path.length < 2) {
+      reachable = false;
+    } else if (lead.domain === 'land') {
+      crossesSea = path.some((id) => graph.nodes[id]?.kind === 'sea');
+      if (crossesSea) {
+        transitMode = 'Sea Transport';
+        transitNote = 'Embarkation & landing add handling time; escort recommended.';
+      }
+    }
     if (path && path.length > 1) {
       let totalH = 0;
       for (let i = 0; i < path.length - 1; i++) {
@@ -1595,9 +1639,42 @@ export function getCombatPreview(state, graph, nationId, attackerIds, targetProv
         if (state.provinces[path[i]]?.hasHighway) highwaySpeedBonus = true;
         totalH += segDist / spd;
       }
+      if (crossesSea) totalH += 6; // embarkation / unloading
       etaHours = Math.max(1, Math.ceil(totalH));
     }
   }
+  if (!reachable) {
+    // No land/sea route: offer strategic airlift estimate when possible, otherwise out of range
+    const a = graph?.nodes?.[lead.locationId];
+    const b = graph?.nodes?.[targetProvinceId];
+    const d = a && b ? dist2D(a, b) : 0;
+    if (lead.domain === 'land' && lead.canAirTransport) {
+      transitMode = 'Air Transport';
+      transitNote = 'No ground route — requires Level 2 airbase airlift to a friendly destination.';
+      etaHours = Math.max(1, Math.ceil(d / 110));
+    } else {
+      transitMode = lead.domain === 'land' ? 'Out of Range / Sea Transport Required' : 'Out of Range';
+      transitNote = 'No valid route to this target.';
+      etaHours = 0;
+    }
+  }
+  const transitLabel = etaHours > 0 ? transitMode + ' · ' + etaHours + 'h' : transitMode;
+
+  // Stealth surprise estimate for the opening strike
+  let surprise = null;
+  const stealthAtk = attackers.find((u) => u.stealth);
+  if (stealthAtk && targetOwnerId) {
+    const sb = surpriseBonusFor(state, stealthAtk, targetProvinceId, targetOwnerId);
+    if (sb.pct > 0) surprise = { pct: sb.pct, detected: sb.detected, detectedBy: sb.detectedBy, unit: getUnitDisplayMeta(stealthAtk, stealthAtk.ownerId).shortModel, alreadyUsed: Boolean(stealthAtk.surpriseUsed) };
+  }
+  const attackerPlatforms = attackers.map((u) => {
+    const m = getUnitDisplayMeta(u, u.ownerId, u.level, state);
+    return { id: u.id, displayName: m.displayName, servicedLabel: m.servicedLabel, level: m.level, stealth: m.stealth };
+  });
+  const defenderPlatforms = defenders.map((u) => {
+    const m = getUnitDisplayMeta(u, u.ownerId, u.level, state);
+    return { id: u.id, displayName: m.displayName, servicedLabel: m.servicedLabel, level: m.level, stealth: m.stealth };
+  });
 
   const ratio = defenderPower <= 0.1 ? 5.0 : attackerPower / defenderPower;
   let verdict = 'Risky';
@@ -1626,6 +1703,14 @@ export function getCombatPreview(state, graph, nationId, attackerIds, targetProv
     defenderPower: Number(defenderPower.toFixed(1)),
     defenseMultiplier: defMult,
     etaHours,
+    transitMode,
+    transitLabel,
+    transitNote,
+    reachable,
+    crossesSea,
+    surprise,
+    attackerPlatforms,
+    defenderPlatforms,
     estimatedAttackerLossPct,
     estimatedDefenderLossPct,
     verdict,

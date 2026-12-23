@@ -83,8 +83,8 @@ export function categorySvg(cat) {
   return SVG[cat] || SVG.infantry;
 }
 
-export function unitArtHtml(unitOrTechId, alt, cat = 'infantry') {
-  const src = unitImageSrc(unitOrTechId);
+export function unitArtHtml(unitOrTechId, alt, cat = 'infantry', portrait = null) {
+  const src = portrait ? './assets/units/' + portrait : unitImageSrc(unitOrTechId);
   const safeAlt = String(alt || unitOrTechId).replace(/"/g, '&quot;');
   return '<img class="unit-art" src="' + src + '" alt="' + safeAlt + '" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'">' +
     '<div class="unit-art-fallback">' + categorySvg(cat) + '</div>';

@@ -83,6 +83,32 @@ import {
   recordEventsToNewspaper,
   tickAIDecisions,
 } from './ai_diplomacy.js';
+import {
+  registerPass2Catalog,
+  ensurePass2State,
+  diversifyStartingAirForces,
+  getDoctrine,
+  getDoctrineId,
+  getUnitDisplayMeta,
+  doctrineCostFor,
+  doctrineTimeFor,
+  tickMarketHour,
+  getMarket,
+  buyResource,
+  sellResource,
+  proposeTrade,
+  AGENT_TYPES,
+  deployAgent,
+  recallAgent,
+  tickAgentsDay,
+  reconTargetsFor,
+  getMissilePreview,
+  launchMissileStrike,
+  tickMissileArcs,
+  getCityEconomyBreakdown,
+  DOCTRINES,
+} from './platforms.js';
+import { createUnitInstance } from './units_research.js';
 
 function createSeededRng(seed = 2026) {
   let s = seed >>> 0;
@@ -103,6 +129,8 @@ export class OperationColdWarEngine {
 
     this.clock = new SimulationClock(options.clock || {});
     this.graph = buildMovementGraph(mapData);
+    this.movementGraph = this.graph;
+    registerPass2Catalog();
 
     const geo = createInitialGeopolitics(mapData, { playerNationId: this.playerNationId });
     this.state = {
@@ -123,6 +151,8 @@ export class OperationColdWarEngine {
     this.state.economies = initializeNationEconomies(this.state);
     this.state.research = initializeResearchState(this.state);
     this.state.units = seedStartingForces(this.state, this.graph);
+    diversifyStartingAirForces(this.state, createUnitInstance);
+    ensurePass2State(this.state, this.graph);
     this.state.aiBrains = initializeAIBrains(this.state);
 
     const dipNews = initializeDiplomacyAndNews(this.state, this.clock);
@@ -141,6 +171,8 @@ export class OperationColdWarEngine {
       tickResearchHour(this.state, this.clock, events);
       tickProductionHour(this.state, this.clock, this.graph, events);
       tickUnitsHour(this.state, this.graph, this.clock, events);
+      tickMarketHour(this.state, this.clock);
+      tickMissileArcs(this.state, this.clock);
       tickAIDecisions(this.state, this.graph, this.clock, events, totalHour);
 
       recordEventsToNewspaper(this.state, events, this.clock);
@@ -152,6 +184,14 @@ export class OperationColdWarEngine {
       const events = [];
       tickEconomyDay(this.state, this.clock, this.graph.landAdj, events);
       tickInsurgencyDay(this.state, this.graph.landAdj, this.clock, events, this._rng);
+      tickAgentsDay(this.state, this.clock, events, this._rng);
+      for (const ev of events) {
+        if (ev.type === 'agent_caught') {
+          const on = this.state.nations[ev.ownerId]?.name || ev.ownerId;
+          const tn = this.state.nations[ev.targetId]?.name || ev.targetId;
+          publishArticle(this.state, { category: 'intelligence', severity: 'high', headline: 'BREAKING: ' + tn + ' counterintelligence exposes ' + (AGENT_TYPES[ev.agentType]?.name || 'agent') + ' linked to ' + on, body: tn + ' security services detained a covert operative conducting ' + ev.agentType + ' operations. Diplomatic fallout expected.', nationsInvolved: [ev.ownerId, ev.targetId] }, this.clock);
+        }
+      }
 
       const firedEscalations = evaluateEscalations(this.state, this.clock);
       for (const esc of firedEscalations) {
@@ -273,6 +313,62 @@ export class OperationColdWarEngine {
     return getCombatPreview(this.state, this.movementGraph, nationId, attackerIds, targetProvinceId);
   }
 
+
+  // ---------------- Pass 2: doctrines, market, intel, missiles ----------------
+
+  getDoctrine(nationId) {
+    return getDoctrine(nationId);
+  }
+
+  getUnitDisplayMeta(unitOrTypeId, iso3, level) {
+    return getUnitDisplayMeta(unitOrTypeId, iso3, level, this.state);
+  }
+
+  getMobilizationInfo(nationId, unitType) {
+    const tpl = UNIT_CATALOG[unitType];
+    if (!tpl) return null;
+    return {
+      cost: doctrineCostFor(nationId, unitType, tpl.cost),
+      hours: doctrineTimeFor(nationId, unitType, tpl.productionHours),
+      meta: getUnitDisplayMeta(unitType, nationId, null, this.state),
+    };
+  }
+
+  getMarket() { return getMarket(this.state); }
+  buyResource(nationId, resource, amount) { return buyResource(this.state, nationId, resource, amount); }
+  sellResource(nationId, resource, amount) { return sellResource(this.state, nationId, resource, amount); }
+  proposeTrade(fromId, toId, give, want) { return proposeTrade(this.state, fromId, toId, give, want, this.clock); }
+  getTradeOffers(nationId) { return (this.state.tradeOffers || []).filter((o) => !nationId || o.fromId === nationId || o.toId === nationId); }
+
+  getAgentTypes() { return AGENT_TYPES; }
+  deployAgent(nationId, targetId, type) { return deployAgent(this.state, nationId, targetId, type, this.clock); }
+  recallAgent(nationId, agentId) { return recallAgent(this.state, nationId, agentId); }
+  getAgents(nationId) { return (this.state.agents || []).filter((a) => !nationId || a.ownerId === nationId); }
+  getReconTargets(nationId) { return [...reconTargetsFor(this.state, nationId || this.playerNationId)]; }
+
+  getMissilePreview(nationId, launcherId, targetProvinceId) { return getMissilePreview(this.state, this.graph, nationId, launcherId, targetProvinceId); }
+  launchMissileStrike(nationId, launcherId, targetProvinceId) {
+    const events = [];
+    const res = launchMissileStrike(this.state, this.graph, nationId, launcherId, targetProvinceId, this.clock, events, this._rng);
+    for (const ev of events) {
+      if (ev.type === 'missile_strike') {
+        const an = this.state.nations[ev.nationId]?.name || ev.nationId;
+        const tn = this.state.nations[ev.targetOwnerId]?.name || ev.targetOwnerId;
+        publishArticle(this.state, {
+          category: 'war', severity: 'critical',
+          headline: 'BREAKING: ' + an + ' launches ' + (ev.launcherType === 'heavy_bomber' ? 'strategic bomber' : 'cruise missile') + ' strike on ' + ev.targetName + ' (' + tn + ')' + (ev.intercepted ? ' — intercepted by air defenses' : ''),
+          body: ev.intercepted
+            ? tn + ' air defenses intercepted the incoming strike over ' + ev.targetName + '.'
+            : 'Strikes hit ' + ev.targetName + ', damaging defending forces and infrastructure. Regional alert level raised.',
+          nationsInvolved: [ev.nationId, ev.targetOwnerId],
+        }, this.clock);
+      }
+      this.emit(ev.type, ev);
+    }
+    return res;
+  }
+
+  getCityEconomyBreakdown(cityId) { return getCityEconomyBreakdown(this.state, cityId, this.graph.landAdj); }
 
   applyToCoalition(nationId, coalitionId) {
     return applyToCoalition(this.state, nationId, coalitionId, this.clock);
@@ -429,6 +525,7 @@ export class OperationColdWarEngine {
       morale: c.morale,
     }));
 
+    const recon = reconTargetsFor(this.state, this.playerNationId || 'USA');
     const units = Object.values(this.state.units).map((u) => ({
       id: u.id,
       ownerId: u.ownerId,
@@ -450,6 +547,12 @@ export class OperationColdWarEngine {
       embarked: Boolean(u.embarked),
       canCapture: Boolean(u.canCapture),
       stackSize: u.stackSize || 1,
+      level: u.level || 1,
+      stealth: Boolean(u.stealth),
+      servicedCount: u.servicedCount ?? null,
+      platformName: u.platformName || null,
+      doctrine: getDoctrineId(u.ownerId),
+      reconRevealed: recon.has(u.ownerId),
     }));
 
     return {
@@ -460,6 +563,8 @@ export class OperationColdWarEngine {
       units,
       insurgencyAlerts,
       activeWars: this.state.activeWars.filter((w) => w.active),
+      missileArcs: (this.state.missileArcs || []).map((a) => ({ ...a })),
+      reconTargets: [...recon],
     };
   }
 
@@ -534,6 +639,8 @@ export class OperationColdWarEngine {
       ...parsed.state,
       seaZones: this.graph.seaZones,
     };
+    registerPass2Catalog();
+    ensurePass2State(this.state, this.graph);
     this._bindClockHooks();
     return this;
   }

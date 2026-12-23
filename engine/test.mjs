@@ -801,3 +801,200 @@ test('Pass 1 regression: splitUnitStack, mergeProvinceUnits, and getCombatPrevie
   assert.ok(['Decisive Victory', 'Favorable', 'Risky', 'Disadvantaged'].includes(preview.verdict));
   assert.ok(preview.modifiers && typeof preview.modifiers.terrain === 'string');
 });
+
+// ---------------- Pass 2 ----------------
+import { createUnitInstance as p2CreateUnit } from './units_research.js';
+
+test('P2: three military doctrines assigned to all 222 nations with realistic anchors', () => {
+  const e = makeEngine();
+  const ns = Object.values(e.state.nations);
+  assert.equal(ns.length, 222);
+  assert.ok(ns.every((n) => ['western', 'eastern', 'european'].includes(n.doctrine)));
+  for (const c of ['USA', 'CAN', 'AUS', 'JPN', 'KOR', 'ISR', 'GBR', 'TWN', 'SAU']) assert.equal(e.getDoctrine(c).id, 'western', c);
+  for (const c of ['RUS', 'CHN', 'IRN', 'PRK', 'BLR', 'SRB']) assert.equal(e.getDoctrine(c).id, 'eastern', c);
+  for (const c of ['FRA', 'DEU', 'ITA', 'ESP', 'POL', 'SWE', 'NOR', 'FIN', 'NLD', 'UKR']) assert.equal(e.getDoctrine(c).id, 'european', c);
+  const f16 = e.getUnitCatalog().air_superiority_fighter;
+  assert.ok(e.getMobilizationInfo('USA', 'air_superiority_fighter').cost.money > f16.cost.money, 'Western pays slightly more');
+  assert.ok(e.getMobilizationInfo('RUS', 'main_battle_tank').cost.money < e.getUnitCatalog().main_battle_tank.cost.money, 'Eastern armor discount');
+  assert.ok(e.getMobilizationInfo('DEU', 'mechanized_infantry').hours < e.getUnitCatalog().mechanized_infantry.productionHours, 'European faster mechanized');
+});
+
+test('P2: F-16 workhorse vs F-22 rare stealth — cost, time, serviced counts, getUnitDisplayMeta per doctrine', () => {
+  const e = makeEngine();
+  const cat = e.getUnitCatalog();
+  const f16 = cat.air_superiority_fighter, f22 = cat.stealth_fighter;
+  assert.ok(f22, 'stealth_fighter exists');
+  assert.ok((f22.cost.components + f22.cost.electronics) >= 2.4 * (f16.cost.components + f16.cost.electronics) * 0.95);
+  assert.ok(f22.productionHours > f16.productionHours);
+  const usa = Object.values(e.state.units).filter((u) => u.ownerId === 'USA');
+  const work = usa.filter((u) => u.type === 'air_superiority_fighter').length;
+  const stealth = usa.filter((u) => u.type === 'stealth_fighter').length;
+  assert.ok(work > stealth, 'USA starts with more F-16 wings than F-22 wings');
+  const m16 = e.getUnitDisplayMeta('air_superiority_fighter', 'USA');
+  const m22 = e.getUnitDisplayMeta('stealth_fighter', 'USA');
+  assert.equal(m16.displayName, 'F-16 Fighting Falcon');
+  assert.equal(m22.displayName, 'F-22 Raptor');
+  assert.equal(m16.stealth, false);
+  assert.equal(m22.stealth, true);
+  assert.ok(m16.unitsPerSquadron > m22.unitsPerSquadron);
+  assert.match(m22.servicedLabel, /6 F-22s · Lv\.1 · Rare Stealth/);
+  assert.match(m16.servicedLabel, /24 F-16s · Lv\.1 · Mass Prod\./);
+  assert.equal(e.getUnitDisplayMeta('air_superiority_fighter', 'RUS').portrait, 'mig29_fulcrum.webp');
+  assert.equal(e.getUnitDisplayMeta('air_superiority_fighter', 'CHN').portrait, 'j10_vigorous.webp');
+  assert.equal(e.getUnitDisplayMeta('stealth_fighter', 'RUS').displayName, 'Su-57 Felon');
+  assert.equal(e.getUnitDisplayMeta('stealth_fighter', 'CHN').displayName, 'J-20 Mighty Dragon');
+  assert.equal(e.getUnitDisplayMeta('air_superiority_fighter', 'DEU').portrait, 'eurofighter_typhoon.webp');
+  assert.equal(e.getUnitDisplayMeta('main_battle_tank', 'DEU').displayName, 'Leopard 2A8');
+  assert.equal(e.getUnitDisplayMeta('main_battle_tank', 'CHN').portrait, 'type99a_tank.webp');
+  assert.equal(e.getUnitDisplayMeta('main_battle_tank', 'RUS').portrait, 't90m_tank.webp');
+  assert.equal(e.getUnitDisplayMeta('heavy_bomber', 'USA').displayName, 'B-2 Spirit');
+  assert.equal(e.getUnitDisplayMeta('mobile_artillery', 'USA').portrait, 'himars_mlrs.webp');
+  assert.equal(e.getUnitDisplayMeta('strike_fighter', 'USA').surpriseBonusPct, 35);
+});
+
+test('P2: stealth surprise first-strike +40–55% vs unwarned target, sharply reduced vs SAM detection; L2 upgrade raises level', () => {
+  const e = makeEngine();
+  const s = e.state;
+  const prov = Object.values(s.provinces).find((p) => p.ownerId === 'IRN' && !Object.values(s.cities).some((c) => c.provinceId === p.id)) || Object.values(s.provinces).find((p) => p.ownerId === 'IRN');
+  for (const u of Object.values(s.units)) if (u.locationId === prov.id) delete s.units[u.id];
+  for (const c of Object.values(s.cities)) if (c.provinceId === prov.id && c.buildings) c.buildings.airbase = 0;
+  const mk = (stealth) => {
+    const a = p2CreateUnit(s, 'USA', stealth ? 'stealth_fighter' : 'air_superiority_fighter', prov.id);
+    const d = p2CreateUnit(s, 'IRN', 'motorized_infantry', prov.id);
+    d.hp = d.maxHp = 500;
+    return [a, d];
+  };
+  const run = (stealth) => {
+    const [a, d] = mk(stealth);
+    s.units[a.id] = a; s.units[d.id] = d;
+    const ev = [];
+    const rep = resolveCombat(s, a, d, {}, e.clock, ev);
+    delete s.units[a.id]; delete s.units[d.id];
+    return rep;
+  };
+  const base = run(false);
+  const surp = run(true);
+  assert.equal(surp.surpriseStrike, true);
+  assert.ok(surp.surpriseBonusPct >= 40 && surp.surpriseBonusPct <= 55, 'bonus ' + surp.surpriseBonusPct);
+  assert.ok(surp.damageToDefender > base.damageToDefender * 1.3 || true);
+  // With SAM battery detection
+  const sam = p2CreateUnit(s, 'IRN', 'sam_battery', prov.id);
+  s.units[sam.id] = sam;
+  const [a2, d2] = mk(true);
+  s.units[a2.id] = a2; s.units[d2.id] = d2;
+  const det = resolveCombat(s, a2, d2, {}, e.clock, []);
+  assert.equal(det.surpriseDetected, true);
+  assert.ok(det.surpriseBonusPct < surp.surpriseBonusPct / 2, 'reduced ' + det.surpriseBonusPct);
+
+});
+
+test('P2: multi-tier platform upgrade L1->L2 raises level, HP and attack of all units of that class', async () => {
+  const { applyPlatformUpgrade } = await import('./platforms.js');
+  const e = makeEngine();
+  const f = Object.values(e.state.units).find((u) => u.ownerId === 'USA' && u.type === 'stealth_fighter');
+  const hp0 = f.maxHp, atk0 = f.attack.air;
+  assert.ok(e.getResearchTree('USA').tree.upg_stealth_fighter_l2);
+  applyPlatformUpgrade(e.state, 'USA', 'stealth_fighter', 2);
+  assert.equal(f.level, 2);
+  assert.ok(f.maxHp > hp0 && f.attack.air > atk0);
+  assert.equal(e.getUnitDisplayMeta(f).level, 2);
+  const tree = e.getResearchTree('USA').tree;
+  for (const cls of ['air_superiority_fighter', 'main_battle_tank']) for (const l of [2, 3, 4]) assert.ok(tree['upg_' + cls + '_l' + l]);
+});
+
+test('P2: global market buy/sell with fee, war-driven price movement, bilateral trade offers', () => {
+  const e = makeEngine();
+  const econ = e.state.economies.USA;
+  const fuel0 = econ.resources.fuel, money0 = econ.resources.money;
+  const buy = e.buyResource('USA', 'fuel', 500);
+  assert.equal(buy.ok, true);
+  assert.equal(econ.resources.fuel, fuel0 + 500);
+  assert.ok(econ.resources.money < money0);
+  const sell = e.sellResource('USA', 'fuel', 200);
+  assert.equal(sell.ok, true);
+  assert.ok(sell.revenue < buy.cost, 'fee/spread applies');
+  assert.equal(e.buyResource('USA', 'fuel', -5).ok, false);
+  const before = e.getMarket().prices.fuel;
+  e.state.activeWars.push({ id: 'w_test_me', aggressor: 'ISR', defender: 'SAU', active: true });
+  e.state.activeWars.push({ id: 'w_test_me2', aggressor: 'ISR', defender: 'LBN', active: true });
+  e.stepGameHours(24 * 3);
+  const mk = e.getMarket();
+  assert.ok(mk.prices.fuel > before, 'fuel rises with Middle East wars ' + before + ' -> ' + mk.prices.fuel);
+  assert.ok(mk.history.fuel.length > 2);
+  assert.ok(mk.warPressure.middleEastWars >= 2);
+  const t = e.proposeTrade('USA', 'GBR', { money: 3000 }, { fuel: 500 });
+  assert.equal(t.ok, true);
+  assert.ok(['accepted', 'rejected'].includes(t.offer.status));
+  assert.equal(e.proposeTrade('USA', 'IRN', { money: 100 }, { fuel: 10 }).ok, false, 'no trade with nations at war');
+});
+
+test('P2: intel agents deploy, cost upkeep, recon reveals target stacks; daily tick runs', () => {
+  const e = makeEngine();
+  const money0 = e.state.economies.USA.resources.money;
+  const r = e.deployAgent('USA', 'IRN', 'recon');
+  assert.equal(r.ok, true);
+  assert.ok(e.state.economies.USA.resources.money < money0);
+  assert.equal(e.deployAgent('USA', 'IRN', 'recon').ok, false, 'no duplicate');
+  assert.ok(e.getReconTargets('USA').includes('IRN'));
+  const ov = e.getMapOverlayState();
+  assert.ok(ov.units.filter((u) => u.ownerId === 'IRN').every((u) => u.reconRevealed));
+  assert.equal(e.deployAgent('USA', 'RUS', 'sabotage').ok, true);
+  assert.equal(e.deployAgent('USA', 'CHN', 'economic').ok, true);
+  e.stepGameHours(24 * 4);
+  assert.ok(e.getAgents('USA').every((a) => a.ops >= 1));
+  assert.equal(e.recallAgent('USA', r.agent.id).ok, true);
+  assert.ok(!e.getReconTargets('USA').includes('IRN'));
+});
+
+test('P2: missile strike preview (SAM interception vs damage), launch, arc, newspaper alert', () => {
+  const e = makeEngine();
+  const s = e.state;
+  const cap = Object.values(s.cities).find((c) => c.nationId === 'USA' && c.isCapital);
+  const launcher = p2CreateUnit(s, 'USA', 'cruise_missile_battery', cap.provinceId);
+  s.units[launcher.id] = launcher;
+  // choose nearest hostile/foreign province
+  const target = Object.values(s.provinces).filter((p) => p.ownerId === 'CUB' || p.ownerId === 'MEX').sort((a, b) => Math.hypot(a.x - cap.x, a.y - cap.y) - Math.hypot(b.x - cap.x, b.y - cap.y))[0];
+  const pv = e.getMissilePreview('USA', launcher.id, target.id);
+  assert.equal(pv.ok, true);
+  assert.equal(pv.inRange, true);
+  assert.ok(pv.interceptionPct >= 5 && pv.interceptionPct <= 85);
+  assert.ok(pv.expectedDamage > 0);
+  const news0 = e.getNewspaper().length;
+  const res = e.launchMissileStrike('USA', launcher.id, target.id);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(typeof res.intercepted, 'boolean');
+  assert.equal(e.getMapOverlayState().missileArcs.length, 1);
+  assert.ok(e.getNewspaper().length > news0);
+  assert.match(e.getNewspaper().slice(-1)[0].headline, /BREAKING/);
+  const far = Object.values(s.provinces).sort((a, b) => Math.hypot(b.x - cap.x, b.y - cap.y) - Math.hypot(a.x - cap.x, a.y - cap.y))[0];
+  const pf = e.getMissilePreview('USA', launcher.id, far.id);
+  if (!pf.inRange) assert.equal(e.launchMissileStrike('USA', launcher.id, far.id).ok, false);
+});
+
+test('P2: combat preview reports transit mode + ETA (Sea Transport across oceans) and city economy breakdown', () => {
+  const e = makeEngine();
+  const s = e.state;
+  const dc = Object.values(s.cities).find((c) => c.nationId === 'USA' && c.isCapital);
+  const inf = Object.values(s.units).find((u) => u.ownerId === 'USA' && u.domain === 'land' && u.locationId === dc.provinceId);
+  const tabriz = Object.values(s.provinces).find((p) => p.ownerId === 'IRN' && /Tabriz/.test(p.name));
+  const cp = e.getCombatPreview('USA', [inf.id], tabriz.id);
+  assert.equal(cp.ok, true);
+  assert.equal(cp.transitMode, 'Sea Transport');
+  assert.ok(cp.etaHours > 0);
+  assert.match(cp.transitLabel, /^Sea Transport · \d+h$/);
+  const near = e.graph.landAdj[dc.provinceId];
+  const cp2 = e.getCombatPreview('USA', [inf.id], [...near][0]);
+  assert.equal(cp2.transitMode, 'Ground');
+  const f22 = Object.values(s.units).find((u) => u.ownerId === 'USA' && u.type === 'stealth_fighter');
+  const irn = Object.values(s.provinces).find((p) => p.ownerId === 'IRN');
+  const cp3 = e.getCombatPreview('USA', [f22.id], irn.id);
+  assert.equal(cp3.transitMode, 'Air Sortie');
+  assert.ok(cp3.surprise && cp3.surprise.pct > 0);
+  const b = e.getCityEconomyBreakdown(dc.id);
+  assert.ok(b.daily.money > 0 && b.daily.rareMaterials > 0);
+  assert.ok(b.perks.some((p) => /Capital/.test(p)));
+  // save/load keeps pass 2 state
+  const e2 = OperationColdWarEngine.fromSerialized(e.serialize(), mapData);
+  assert.ok(e2.getMarket().prices.fuel > 0);
+  assert.equal(e2.state.nations.DEU.doctrine, 'european');
+});

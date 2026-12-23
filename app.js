@@ -20,7 +20,7 @@ import {
   renderMapSettingsSheet,
 } from './ui_sheets.js';
 
-const SAVE_KEY = 'ocw.save.v2';
+const SAVE_KEY = 'ocw.save.v3';
 
 const LEADER_ROSTER = {
   USA: { leader: 'Rylan', role: 'Human Commander', badge: 'YOU' },
@@ -383,6 +383,7 @@ async function main() {
   const gMovePaths = new Graphics();
   movePathLayer.addChild(gMovePaths);
   const unitLayer = new Container();
+  const gMissiles = new Graphics();
   const seaLabelLayer = new Container();
   const selLabelLayer = new Container();
 
@@ -390,7 +391,7 @@ async function main() {
     gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
     landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, laneLayer,
     urbanLayer, roadLayer, highwayLayer, gHighlight, cityLayer, gSelCountry,
-    warPulseLayer, movePathLayer, unitLayer, seaLabelLayer, selLabelLayer
+    warPulseLayer, movePathLayer, gMissiles, unitLayer, seaLabelLayer, selLabelLayer
   );
 
   function tracePolys(g, polys) {
@@ -688,15 +689,16 @@ async function main() {
         const st = stanceOf(grp.ownerId);
         const friendly = isFriendlyOrAlly(grp.ownerId);
         const inCombat = list.length > 1 || grp.units.some((u) => u.status === 'combat');
-        let inVision = friendly || inCombat;
+        let inVision = friendly || inCombat || Boolean(grp.units.some((u) => u.reconRevealed));
         if (!inVision) {
           for (const vp of visionPts) {
             if (Math.hypot(vp.x - grp.x, vp.y - grp.y) <= 105) { inVision = true; break; }
           }
         }
 
-        const accentCol = st === 'you' ? 0x2c92ff : st === 'ally' ? 0x22c9a9 : st === 'enemy' ? 0xf04856 : 0x5c728a;
-        const fillCol = st === 'you' ? 0x0f2a4c : st === 'ally' ? 0x0c3430 : st === 'enemy' ? 0x45121a : 0x182332;
+        const accentCol = st === 'you' ? 0xffd76a : st === 'ally' ? 0x67e8f9 : st === 'enemy' ? 0xf04856 : 0x5c728a;
+        const fillCol = st === 'you' ? 0x2563eb : st === 'ally' ? 0x0891b2 : st === 'enemy' ? 0x45121a : 0x182332;
+        const rimOuter = st === 'you' ? 0xffffff : st === 'ally' ? 0x22d3ee : accentCol;
         const totalUnits = grp.units.reduce((s, u) => s + (u.stackSize || 1), 0);
         const totalHp = grp.units.reduce((s, u) => s + u.hp, 0);
         const totalMaxHp = grp.units.reduce((s, u) => s + (u.maxHp || 100), 0);
@@ -715,7 +717,8 @@ async function main() {
         // Tier 1 (Far/Strategic): crisp diamond/shield pip with count (only yours/allies/at-war enemies; neutral 1-unit hidden!)
         const tierFar = new Container();
         const gFar = new Graphics();
-        gFar.roundRect(-10, -8, 20, 16, 5).fill({ color: fillCol, alpha: 0.94 }).stroke({ color: accentCol, width: 1.8 });
+        if (st === 'you' || st === 'ally') gFar.roundRect(-12, -10, 24, 20, 6.5).stroke({ color: rimOuter, width: 1.4, alpha: 0.9 });
+        gFar.roundRect(-10, -8, 20, 16, 5).fill({ color: fillCol, alpha: 0.96 }).stroke({ color: accentCol, width: 2 });
         const tFar = new Text({ text: String(totalUnits), style: stackCountStyle });
         tFar.anchor.set(0.5);
         tFar.scale.set(0.46);
@@ -724,7 +727,8 @@ async function main() {
         // Tier 2 (Mid/Regional): CoN-style Unit Stack Shield (vector silhouette + count + micro HP bar)
         const tierMid = new Container();
         const gMid = new Graphics();
-        gMid.roundRect(-18, -11, 36, 22, 6).fill({ color: fillCol, alpha: 0.94 }).stroke({ color: accentCol, width: 1.6 });
+        if (st === 'you' || st === 'ally') gMid.roundRect(-20, -13, 40, 26, 7.5).stroke({ color: rimOuter, width: 1.4, alpha: 0.9 });
+        gMid.roundRect(-18, -11, 36, 22, 6).fill({ color: fillCol, alpha: 0.96 }).stroke({ color: accentCol, width: 2 });
         gMid.roundRect(-16, -11, 32, 3, 2).fill({ color: accentCol, alpha: 0.95 });
         // micro HP bar
         gMid.roundRect(-14, 7.5, 28, 2.6, 1.3).fill({ color: 0x060d17, alpha: 0.9 });
@@ -743,7 +747,8 @@ async function main() {
         const tierClose = new Container();
         const cardW = uniqueKeys.length > 1 ? 46 : 38;
         const gClose = new Graphics();
-        gClose.roundRect(-cardW / 2, -13, cardW, 26, 7).fill({ color: fillCol, alpha: 0.96 }).stroke({ color: accentCol, width: 1.8 });
+        if (st === 'you' || st === 'ally') gClose.roundRect(-cardW / 2 - 2, -15, cardW + 4, 30, 8.5).stroke({ color: rimOuter, width: 1.4, alpha: 0.9 });
+        gClose.roundRect(-cardW / 2, -13, cardW, 26, 7).fill({ color: fillCol, alpha: 0.97 }).stroke({ color: accentCol, width: 2 });
         gClose.roundRect(-cardW / 2 + 2, -13, cardW - 4, 3.2, 2).fill({ color: accentCol });
         gClose.roundRect(-cardW / 2 + 4, 8.5, cardW - 8, 3, 1.5).fill({ color: 0x060d17, alpha: 0.9 });
         gClose.roundRect(-cardW / 2 + 4, 8.5, (cardW - 8) * hpRatio, 3, 1.5).fill({ color: hpCol });
@@ -1103,6 +1108,39 @@ async function main() {
     world.position.set(-cam.x * cam.scale, -cam.y * cam.scale);
     updateTextureScales();
     updateScaledElements();
+  }
+
+  // Animated glowing missile arcs (drawn only while strikes are in flight; ~3 in-game hours)
+  let missilePhase = 0;
+  function drawMissileArcs() {
+    const arcs = overlay?.missileArcs || [];
+    gMissiles.clear();
+    if (!arcs.length) return;
+    missilePhase = (missilePhase + 0.012) % 1;
+    const s = cam.scale;
+    for (const a of arcs) {
+      let dx = a.toX - a.fromX;
+      if (dx > MAP_W / 2) dx -= MAP_W;
+      if (dx < -MAP_W / 2) dx += MAP_W;
+      const x0 = a.fromX, y0 = a.fromY, x1 = a.fromX + dx, y1 = a.toY;
+      const dist = Math.hypot(dx, y1 - y0);
+      const lift = Math.min(260, dist * 0.28);
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 - lift;
+      const pt = (t) => ({ x: (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * cx + t * t * x1, y: (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * cy + t * t * y1 });
+      const N = 36;
+      const col = a.intercepted ? 0xff9f43 : 0xfff1a8;
+      for (const [w, al] of [[7, 0.12], [4, 0.25], [1.8, 0.95]]) {
+        const p0 = pt(0);
+        gMissiles.moveTo(p0.x, p0.y);
+        for (let i = 1; i <= N; i++) { const p = pt(i / N); gMissiles.lineTo(p.x, p.y); }
+        gMissiles.stroke({ color: w > 2 ? 0xff7a3d : col, width: w / s, alpha: al, cap: 'round' });
+      }
+      const head = pt(missilePhase);
+      gMissiles.circle(head.x, head.y, 7 / s).fill({ color: 0xffb347, alpha: 0.35 });
+      gMissiles.circle(head.x, head.y, 3 / s).fill({ color: 0xffffff, alpha: 1 });
+      const k = 0.5 + 0.5 * Math.sin(missilePhase * Math.PI * 2);
+      gMissiles.circle(x1, y1, (6 + k * 8) / s).stroke({ color: a.intercepted ? 0xffb347 : 0xff4d5e, width: 2 / s, alpha: 0.9 });
+    }
   }
 
   function updateScaledElements() {
@@ -1465,7 +1503,7 @@ async function main() {
   function setOrderMode(mode) {
     state.orderMode = mode;
     if (mode) {
-      const verb = mode.kind === 'attack' ? 'Tap enemy target for Combat Preview: ' : mode.kind === 'airlift' ? 'Tap owned/allied L2 Airbase city: ' : 'Tap destination province: ';
+      const verb = mode.kind === 'attack' ? 'Tap enemy target for Combat Preview: ' : mode.kind === 'airlift' ? 'Tap owned/allied L2 Airbase city: ' : mode.kind === 'missile' ? 'Tap enemy province to preview strike: ' : 'Tap destination province: ';
       orderBannerText.textContent = verb + mode.unitName;
       orderBanner.classList.remove('hidden');
       closeSheet();
@@ -1543,7 +1581,7 @@ async function main() {
 
   $('resStrip').addEventListener('click', () => {
     if (resDropdown.classList.contains('hidden')) {
-      renderResourceDropdown({ engine, state, el: resDropdown });
+      renderResourceDropdown({ engine, state, el: resDropdown, openSheet });
       resDropdown.classList.remove('hidden');
     } else {
       resDropdown.classList.add('hidden');
@@ -1694,6 +1732,17 @@ async function main() {
         const u = engine.state.units[ord.unitId];
         state.selectedUnitId = ord.unitId;
         state.combatPreview = preview;
+        showSelection({ level: 'stack', locationId: u ? u.locationId : targetId, ownerId: state.playerNationId });
+        return;
+      }
+      if (ord.kind === 'missile') {
+        const targetId = hit.obj.id;
+        const preview = engine.getMissilePreview(state.playerNationId, ord.unitId, targetId);
+        setOrderMode(null);
+        if (!preview.ok) { showToast(preview.error || 'Cannot preview strike', true); return; }
+        const u = engine.state.units[ord.unitId];
+        state.selectedUnitId = ord.unitId;
+        state.missilePreview = { ...preview, launcherId: ord.unitId };
         showSelection({ level: 'stack', locationId: u ? u.locationId : targetId, ownerId: state.playerNationId });
         return;
       }
@@ -1848,6 +1897,7 @@ async function main() {
       pathTick = 0;
       drawMovePaths();
     }
+    drawMissileArcs();
     if (!warPulses.length) return;
     const s = cam.scale;
     for (const wp of warPulses) {
