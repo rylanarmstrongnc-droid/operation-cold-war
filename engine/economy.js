@@ -870,3 +870,56 @@ export function leaveCoalition(state, nationId, clock, eventsOut = []) {
 
   return { ok: true, coalitionId: coalition.id, refund, event: ev };
 }
+
+/**
+ * Create a new player- or AI-led coalition.
+ * Nation must not currently belong to another coalition.
+ */
+export function createCoalition(state, leaderId, options = {}, clock = null, eventsOut = []) {
+  const nation = state.nations[leaderId];
+  if (!nation) return { ok: false, error: 'Invalid leader nation' };
+  if (nation.coalitionId) return { ok: false, error: 'Leave your current coalition before creating a new one' };
+
+  const rawName = String(options.name || '').trim();
+  if (rawName.length < 2 || rawName.length > 48) {
+    return { ok: false, error: 'Coalition name must be between 2 and 48 characters' };
+  }
+  const rawShort = String(options.shortName || options.tag || '').trim().slice(0, 14) || rawName.slice(0, 12);
+  const description = String(options.description || options.charter || '').trim().slice(0, 220);
+
+  const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 20) || 'alliance';
+  let seq = 1;
+  let id = `coal_${slug}`;
+  while (state.coalitions[id]) {
+    seq += 1;
+    id = `coal_${slug}_${seq}`;
+  }
+
+  const coalition = {
+    id,
+    name: rawName,
+    shortName: rawShort,
+    leaderId,
+    ideology: options.ideology || 'custom_alliance',
+    description,
+    createdDay: clock ? clock.getDay() : 1,
+    members: [leaderId],
+    reserve: createZeroResources(),
+    memberContributions: { [leaderId]: createZeroResources() },
+    formerMembers: [],
+    pendingApplications: {},
+  };
+
+  state.coalitions[id] = coalition;
+  nation.coalitionId = id;
+
+  const ev = {
+    type: 'coalition_created',
+    coalitionId: id,
+    coalitionName: rawName,
+    leaderId,
+    day: clock ? clock.getDay() : 1,
+  };
+  eventsOut.push(ev);
+  return { ok: true, coalition, event: ev };
+}

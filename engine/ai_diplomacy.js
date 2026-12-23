@@ -122,6 +122,9 @@ export function publishArticle(state, article, clock) {
     body: article.body || '',
     nationsInvolved: article.nationsInvolved || [],
     severity: article.severity || 'normal',
+    authorId: article.anonymous ? null : (article.authorId || null),
+    anonymous: Boolean(article.anonymous),
+    tag: article.tag || null,
   };
   state.newspaper.push(entry);
   if (state.newspaper.length > 500) {

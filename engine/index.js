@@ -15,6 +15,7 @@ import {
   createInitialGeopolitics,
   evaluateEscalations,
   getRelation,
+  setRelation,
   areAtWar,
   areAllies,
 } from './geopolitics.js';
@@ -45,6 +46,7 @@ import {
   approveCoalitionApplication,
   castCoalitionVote,
   leaveCoalition,
+  createCoalition,
 } from './economy.js';
 import {
   TERRAIN_MODIFIERS,
@@ -373,6 +375,38 @@ export class OperationColdWarEngine {
   }
 
   getCityEconomyBreakdown(cityId) { return getCityEconomyBreakdown(this.state, cityId, this.graph.landAdj); }
+
+  createCoalition(leaderId, options = {}) {
+    const events = [];
+    const res = createCoalition(this.state, leaderId, options, this.clock, events);
+    if (res.ok) {
+      const ln = this.state.nations[leaderId]?.name || leaderId;
+      this.publishArticle({
+        category: 'diplomacy',
+        severity: 'high',
+        tag: 'Alliance Call',
+        authorId: leaderId,
+        headline: `${ln} Founds New Coalition: ${res.coalition.name} (${res.coalition.shortName})`,
+        body: res.coalition.description || `${ln} has formally established ${res.coalition.name}, opening membership to aligned powers.`,
+        nationsInvolved: [leaderId],
+      });
+      for (const ev of events) this.emit('coalition_event', ev);
+    }
+    return res;
+  }
+
+  setRightOfWay(nationId, targetId, enabled = true) {
+    if (!this.state.nations[nationId] || !this.state.nations[targetId] || nationId === targetId) {
+      return { ok: false, error: 'Invalid nations' };
+    }
+    const rel = getRelation(this.state.relations, nationId, targetId);
+    if (rel === 'war') return { ok: false, error: 'Cannot grant Right of Way while at war' };
+    if (rel === 'coalition') return { ok: true, status: 'coalition', note: 'Already coalition allies' };
+    const next = enabled ? 'right_of_way' : 'peace';
+    setRelation(this.state.relations, nationId, targetId, next);
+    this.emit('diplomacy_event', { type: 'right_of_way', nationId, targetId, status: next });
+    return { ok: true, status: next };
+  }
 
   applyToCoalition(nationId, coalitionId) {
     return applyToCoalition(this.state, nationId, coalitionId, this.clock);

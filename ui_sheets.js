@@ -147,32 +147,29 @@ export function renderResourceDropdown(ctx) {
   const coal = view.coalition;
 
   el.innerHTML =
-    '<div class="res-dd-head">' +
-      '<div class="res-dd-title">' + escHtml(view.nation?.name || state.playerNationId) + ' — Economy</div>' +
+    '<div class="res-drop-head">' +
+      '<div class="row-title">' + escHtml(view.nation?.name || state.playerNationId) + ' — Economy</div>' +
       '<button class="sheet-close" id="resDdClose" aria-label="Close breakdown">×</button>' +
     '</div>' +
-    '<div class="res-dd-grid">' +
+    '<div class="res-drop-grid">' +
       RES_META.map((r) => {
         const amt = econ.resources?.[r.key] || 0;
         const perDay = (dailyNet[r.key] || 0) * 24;
-        const cls = perDay >= 0 ? 'pos' : 'neg';
-        return '<div class="res-dd-item">' +
-          '<div class="res-dd-left">' + SVG[r.key] + '<span>' + r.label + '</span></div>' +
-          '<div class="res-dd-val">' +
-            '<div class="res-dd-amt">' + fmtNum(amt) + '</div>' +
-            '<div class="res-dd-rate ' + cls + '">' + (perDay >= 0 ? '+' : '') + fmtNum(perDay) + '/d</div>' +
-          '</div>' +
+        const cls = perDay >= 0 ? 'pos-txt' : 'neg-txt';
+        return '<div class="res-drop-tile">' +
+          '<div class="k">' + SVG[r.key] + '<span>' + r.label + '</span></div>' +
+          '<div class="v">' + fmtNum(amt) + '<div class="d ' + cls + '">' + (perDay >= 0 ? '+' : '') + fmtNum(perDay) + '/d</div></div>' +
         '</div>';
       }).join('') +
     '</div>' +
-    (coal ? '<div class="row-sub" style="margin-top:9px">Coalition Reserve (' + escHtml(coal.shortName || coal.name) + '): 10% daily contribution active</div>' : '') +
+    (coal ? '<div class="row-sub" style="margin-top:8px">Coalition Reserve (' + escHtml(coal.shortName || coal.name) + '): 10% daily contribution active</div>' : '') +
     '<div class="btn-row"><button class="btn gold flex1" id="resDdMarketBtn">Open Global Market</button></div>';
 
   el.querySelector('#resDdClose')?.addEventListener('click', () => el.classList.add('hidden'));
   el.querySelector('#resDdMarketBtn')?.addEventListener('click', () => {
     el.classList.add('hidden');
-    state.alliesSubTab = 'market';
-    ctx.openSheet('coalition');
+    state.marketSubTab = 'market';
+    ctx.openSheet('market');
   });
 }
 
@@ -303,16 +300,22 @@ export function renderInspectorSheet(ctx) {
         '</div>' +
       '</div>' +
       (isYours
-        ? '<div class="btn-row">' +
-            '<button class="btn primary flex1" data-stack-move="' + escHtml(activeUnit.id) + '">' + SVG.move + ' Move</button>' +
-            '<button class="btn danger flex1" data-stack-attack="' + escHtml(activeUnit.id) + '">' + SVG.sword + ' Attack</button>' +
-            (canAirlift ? '<button class="btn ally" data-stack-airlift="' + escHtml(activeUnit.id) + '">' + SVG.airbase + ' Airlift</button>' : '') +
-            (activeUnit.type === 'cruise_missile_battery' || activeUnit.type === 'heavy_bomber' ? '<button class="btn gold" data-stack-missile="' + escHtml(activeUnit.id) + '">Missile Strike</button>' : '') +
+        ? '<div class="army-action-bar">' +
+            '<button class="army-tile act-move" data-stack-move="' + escHtml(activeUnit.id) + '">' + SVG.move + '<span>Move</span></button>' +
+            '<button class="army-tile act-atk" data-stack-attack="' + escHtml(activeUnit.id) + '">' + SVG.sword + '<span>Attack</span></button>' +
+            (canAirlift ? '<button class="army-tile act-move" data-stack-airlift="' + escHtml(activeUnit.id) + '">' + SVG.airbase + '<span>Airlift</span></button>' : '') +
+            (activeUnit.type === 'cruise_missile_battery' || activeUnit.type === 'heavy_bomber' ? '<button class="army-tile act-gold" data-stack-missile="' + escHtml(activeUnit.id) + '">' + SVG.sword + '<span>Missile</span></button>' : '') +
+            '<button class="army-tile" data-split-unit="' + escHtml(activeUnit.id) + '"' + (activeUnit.hp < 16 ? ' disabled' : '') + '>' + SVG.split + '<span>Split</span></button>' +
+            '<button class="army-tile" data-merge-loc="' + escHtml(sel.locationId) + '"' + (sameTypeCount < 2 ? ' disabled' : '') + '>' + SVG.merge + '<span>Merge</span></button>' +
+            '<button class="army-tile act-info" data-stack-info="1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>Info</span></button>' +
           '</div>' +
-          '<div class="btn-row">' +
-            '<button class="btn flex1" data-split-unit="' + escHtml(activeUnit.id) + '"' + (activeUnit.hp < 16 ? ' disabled' : '') + '>' + SVG.split + ' Split</button>' +
-            '<button class="btn flex1" data-merge-loc="' + escHtml(sel.locationId) + '"' + (sameTypeCount < 2 ? ' disabled' : '') + '>' + SVG.merge + ' Merge (' + sameTypeCount + ')</button>' +
-          '</div>'
+          (state.unitInfoOpen
+            ? '<div class="stat-grid cols3" style="margin-top:6px">' +
+                '<div class="stat-tile"><div class="stat-k">Attack</div><div class="stat-v">' + Math.round(activeUnit.attack || 10) + '</div></div>' +
+                '<div class="stat-tile"><div class="stat-k">Defense</div><div class="stat-v">' + Math.round(activeUnit.defense || 10) + '</div></div>' +
+                '<div class="stat-tile"><div class="stat-k">Range</div><div class="stat-v">' + (activeUnit.range || 'Close') + '</div></div>' +
+              '</div>'
+            : '')
         : '<div class="row-sub">' + (st === 'ally' ? 'Shared Coalition Vision — live allied telemetry active.' : 'Select one of your stacks to engage or intercept.') + '</div>');
 
     sheetBody.querySelectorAll('[data-pick-unit]').forEach((el) => {
@@ -321,6 +324,10 @@ export function renderInspectorSheet(ctx) {
         state.combatPreview = null;
         ctx.renderActiveSheet();
       });
+    });
+    sheetBody.querySelector('[data-stack-info]')?.addEventListener('click', () => {
+      state.unitInfoOpen = !state.unitInfoOpen;
+      ctx.renderActiveSheet();
     });
     sheetBody.querySelector('[data-stack-move]')?.addEventListener('click', () => {
       ctx.setOrderMode({ kind: 'move', unitId: activeUnit.id, unitName: activeUnit.name });
@@ -599,18 +606,32 @@ export function renderInspectorSheet(ctx) {
           : '');
     }
 
+    const cTab = state.citySubTab || 'infra';
+    const cityTabBar =
+      '<div class="chip-bar">' +
+        '<button class="chip-btn' + (cTab === 'infra' ? ' active' : '') + '" data-city-tab="infra">Infrastructure</button>' +
+        '<button class="chip-btn' + (cTab === 'mobilize' ? ' active' : '') + '" data-city-tab="mobilize">Mobilize Units</button>' +
+        '<button class="chip-btn' + (cTab === 'economy' ? ' active' : '') + '" data-city-tab="economy">Economy</button>' +
+      '</div>';
+
+    const tabBody =
+      cTab === 'infra'
+        ? '<div class="sec-title">City Infrastructure</div><div class="fac-grid">' + facCards + '</div>'
+        : cTab === 'mobilize'
+          ? (mobilizeHtml || '<div class="row-sub">' + (city.isOccupied && !city.isAnnexed ? 'Annex this occupied city first to mobilize units.' : 'No buildable units available.') + '</div>')
+          : cityEconomyHtml(engine, city.id);
+
     cityHtml =
       '<div class="pill-row">' +
         (city.isCapital ? '<span class="tag-pill gold">Capital</span>' : '<span class="tag-pill blue">City</span>') +
+        '<span class="tag-pill">Morale ' + Math.round(city.morale || 75) + '%</span>' +
         (city.isOccupied && !city.isAnnexed ? '<span class="tag-pill red">Occupied</span>' : '<span class="tag-pill ally">Mobilized</span>') +
-        ((city.buildings?.airbase || 0) >= 2 ? '<span class="tag-pill gold">L2 Airlift Ready</span>' : '') +
+        ((city.buildings?.airbase || 0) >= 2 ? '<span class="tag-pill gold">L2 Airlift</span>' : '') +
       '</div>' +
       annexAction +
       queuesHtml +
-      cityEconomyHtml(engine, city.id) +
-      '<div class="sec-title">City Facilities</div>' +
-      '<div class="fac-grid">' + facCards + '</div>' +
-      mobilizeHtml;
+      cityTabBar +
+      tabBody;
   }
 
   const hwyBtn = isOwner
@@ -642,6 +663,12 @@ export function renderInspectorSheet(ctx) {
     const res = engine.demolishMilitaryHighway(state.playerNationId, provId);
     ctx.showToast(res.ok ? 'Military Highway demolished' : (res.error || 'Failed'), !res.ok);
     ctx.refreshAll(); ctx.saveGame();
+  });
+  sheetBody.querySelectorAll('[data-city-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.citySubTab = btn.dataset.cityTab;
+      ctx.renderActiveSheet();
+    });
   });
   sheetBody.querySelectorAll('[data-upg-fac]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -866,371 +893,721 @@ function sparkline(hist, w = 320, h = 54) {
     '<polyline points="' + (pts.length === 1 ? '0,' + (h / 2) + ' ' + w + ',' + (h / 2) : coords.join(' ')) + '" fill="none" stroke="' + (up ? '#38d39f' : '#f0525e') + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
 }
 
-const ALLIES_TABS = [['allies', 'Allies'], ['market', 'Market'], ['intel', 'Intel']];
-function alliesTabBar(state) {
-  const cur = state.alliesSubTab || 'allies';
-  return '<div class="chip-bar allies-tabs">' + ALLIES_TABS.map(([k, l]) => '<button class="chip-btn' + (cur === k ? ' active' : '') + '" data-atab="' + k + '">' + l + '</button>').join('') + '</div>';
-}
-function bindAlliesTabs(ctx) {
-  ctx.sheetBody.querySelectorAll('[data-atab]').forEach((b) => b.addEventListener('click', () => {
-    ctx.state.alliesSubTab = b.dataset.atab;
-    ctx.renderActiveSheet();
-  }));
+// =========================================================================
+// DEDICATED CITIES TAB — CoN-Style City Management & Production Hub
+// =========================================================================
+export function renderCitiesSheet(ctx) {
+  const { engine, state, provById, countryById, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
+  const me = state.playerNationId;
+  const econ = engine.state.economies[me];
+  const myCities = Object.values(engine.state.cities)
+    .filter((c) => c.nationId === me)
+    .sort((a, b) => (b.isCapital ? 1 : 0) - (a.isCapital ? 1 : 0) || (a.isOccupied ? 1 : 0) - (b.isOccupied ? 1 : 0) || a.name.localeCompare(b.name));
+
+  sheetTitle.textContent = 'Cities & Production';
+  sheetSub.textContent = plural(myCities.length, 'city', 'cities') + ' · Build infrastructure & mobilize units';
+  sheetBackBtn.classList.add('hidden');
+
+  const bQueue = econ?.buildingQueue || [];
+  const pQueues = engine.state.productionQueues || {};
+
+  function openCityDirect(cityId, subTab) {
+    const city = engine.state.cities[cityId];
+    if (!city) return;
+    const pObj = provById[city.provinceId];
+    const cObj = countryById[me] || countryById[pObj?.c];
+    state.citySubTab = subTab;
+    ctx.focusWorld(city.x, city.y, 2.8);
+    if (pObj) ctx.showSelection({ level: 'city', country: cObj, obj: pObj });
+  }
+
+  sheetBody.innerHTML =
+    '<div class="card-list">' +
+    myCities.map((c) => {
+      const prov = engine.state.provinces[c.provinceId];
+      const occ = Boolean(c.isOccupied && !c.isAnnexed);
+      const bJobs = bQueue.filter((j) => j.cityId === c.id);
+      const pJobs = pQueues[c.id] || [];
+      const bd = engine.getCityEconomyBreakdown(c.id);
+      const topYields = bd ? Object.entries(bd.daily).filter(([, v]) => v > 0).slice(0, 3).map(([k, v]) => k.slice(0, 3).toUpperCase() + ' +' + fmtNum(v)).join(' · ') : '';
+      const ab = c.buildings?.airbase || 0;
+      const ai = c.buildings?.armsIndustry || 0;
+      const nb = c.buildings?.navalBase || 0;
+      return '<div class="city-card">' +
+        '<div class="city-card-head">' +
+          '<div>' +
+            '<div class="row-title">' + escHtml(c.name) +
+              (c.isCapital ? '<span class="tag-pill gold">Capital</span>' : '') +
+              (occ ? '<span class="tag-pill red">Occupied</span>' : '<span class="tag-pill ally">Homeland</span>') +
+            '</div>' +
+            '<div class="row-sub">' + escHtml(terrainLabel(prov?.terrain)) + ' · Morale ' + Math.round(c.morale || 75) + '%' + (topYields ? ' · ' + escHtml(topYields) : '') + '</div>' +
+          '</div>' +
+          '<button class="btn sm" data-city-jump="' + escHtml(c.id) + '">Jump</button>' +
+        '</div>' +
+        '<div class="city-queues">' +
+          '<span class="tag-pill">Airbase L' + ab + '</span>' +
+          '<span class="tag-pill">Industry L' + ai + '</span>' +
+          (nb > 0 ? '<span class="tag-pill">Naval L' + nb + '</span>' : '') +
+          bJobs.map((j) => '<span class="tag-pill gold">Build: ' + escHtml(formatBuildingName(j.buildingType)) + ' · ' + Math.ceil(j.hoursRemaining) + 'h</span>').join('') +
+          pJobs.map((j) => '<span class="tag-pill blue">Mob: ' + escHtml(cardTitleOf(metaOf(engine, j.unitType, me), j.unitType)) + ' · ' + Math.ceil(j.hoursRemaining) + 'h</span>').join('') +
+          (c.annexationHoursRemaining > 0 ? '<span class="tag-pill red">Annexing · ' + Math.ceil(c.annexationHoursRemaining) + 'h</span>' : '') +
+        '</div>' +
+        '<div class="btn-row">' +
+          '<button class="btn gold sm flex1" data-city-build="' + escHtml(c.id) + '">Build Infrastructure</button>' +
+          '<button class="btn primary sm flex1" data-city-mob="' + escHtml(c.id) + '"' + (occ ? ' disabled' : '') + '>Mobilize Units</button>' +
+          (occ && !(c.annexationHoursRemaining > 0) ? '<button class="btn danger sm" data-city-annex="' + escHtml(c.id) + '">Annex</button>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('') +
+    '</div>';
+
+  sheetBody.querySelectorAll('[data-city-jump]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const c = engine.state.cities[b.dataset.cityJump];
+      if (c) { ctx.focusWorld(c.x, c.y, 3.0); ctx.closeSheet(); }
+    });
+  });
+  sheetBody.querySelectorAll('[data-city-build]').forEach((b) => {
+    b.addEventListener('click', () => openCityDirect(b.dataset.cityBuild, 'infra'));
+  });
+  sheetBody.querySelectorAll('[data-city-mob]').forEach((b) => {
+    b.addEventListener('click', () => openCityDirect(b.dataset.cityMob, 'mobilize'));
+  });
+  sheetBody.querySelectorAll('[data-city-annex]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const res = engine.startCityAnnexation(me, b.dataset.cityAnnex);
+      ctx.showToast(res.ok ? 'Annexation started' : (res.error || 'Cannot annex'), !res.ok);
+      if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+    });
+  });
 }
 
+// =========================================================================
+// DEDICATED MARKET & DIRECT TRADES TAB
+// =========================================================================
 const RES_LABEL = Object.fromEntries(RES_META.map((r) => [r.key, r.label]));
 
-function renderMarketSubTab(ctx) {
+export function renderMarketSheet(ctx) {
   const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
   const me = state.playerNationId;
   const mk = engine.getMarket();
   const econ = engine.state.economies[me];
+  const sub = state.marketSubTab || 'market';
   const sel = state.marketRes && mk.resources.includes(state.marketRes) ? state.marketRes : 'fuel';
   state.marketRes = sel;
   const amt = state.marketAmt || 500;
-  sheetTitle.textContent = 'Global Resource Market';
   const wp = mk.warPressure;
-  sheetSub.textContent = plural(wp.totalWars, 'active war') + ' · ' + wp.middleEastWars + ' Middle East/Hormuz · Fee ' + mk.feePct + '%';
-  sheetBackBtn.classList.add('hidden');
-  const price = mk.prices[sel];
-  const base = mk.basePrices[sel];
-  const chg = ((price / base) - 1) * 100;
-  const nations = Object.values(engine.state.nations).filter((n) => n.id !== me && engine.getRelation(me, n.id) !== 'war')
-    .sort((a, b) => (a.id === 'RUS' ? -1 : 0) - (b.id === 'RUS' ? -1 : 0) || a.name.localeCompare(b.name));
-  const partner = state.tradePartner && engine.state.nations[state.tradePartner] ? state.tradePartner : (nations[0] && nations[0].id);
-  const offers = engine.getTradeOffers(me).slice(-4).reverse();
 
-  sheetBody.innerHTML = alliesTabBar(state) +
-    '<div class="market-list">' + mk.resources.map((r) => {
-      const p = mk.prices[r];
-      const c = ((p / mk.basePrices[r]) - 1) * 100;
-      return '<button class="market-row' + (r === sel ? ' selected' : '') + '" data-mres="' + r + '">' + SVG[r] +
-        '<span class="market-name">' + escHtml(RES_LABEL[r]) + '</span>' +
-        '<span class="market-stock">' + fmtNum(econ.resources[r] || 0) + '</span>' +
-        '<span class="market-price">$' + p.toFixed(2) + '</span>' +
-        '<span class="market-chg ' + (c >= 0 ? 'pos' : 'neg') + '">' + (c >= 0 ? '+' : '') + c.toFixed(1) + '%</span></button>';
-    }).join('') + '</div>' +
-    '<div class="msg-card" style="margin-top:10px">' +
-      '<div class="msg-head"><div class="row-title">' + escHtml(RES_LABEL[sel]) + ' · $' + price.toFixed(2) + '</div>' +
-      '<span class="tag-pill ' + (chg > 5 ? 'red' : 'blue') + '">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '% vs baseline</span></div>' +
-      sparkline(mk.history[sel]) +
-      '<div class="row-sub">Price history (last ' + plural(mk.history[sel].length, 'sample') + '). Wars push fuel, electronics & rare materials up.</div>' +
-      '<div class="trade-amt-row"><span class="row-sub">Amount</span>' + [100, 500, 1000, 2500].map((a) => '<button class="chip-btn' + (a === amt ? ' active' : '') + '" data-mamt="' + a + '">' + fmtNum(a) + '</button>').join('') + '</div>' +
-      '<div class="btn-row">' +
-        '<button class="btn primary flex1" id="mBuyBtn">Buy ' + fmtNum(amt) + ' · $' + fmtNum(Math.ceil(price * amt * (1 + mk.feePct / 100))) + '</button>' +
-        '<button class="btn flex1" id="mSellBtn">Sell ' + fmtNum(amt) + ' · $' + fmtNum(Math.floor(price * amt * (1 - mk.feePct / 100))) + '</button>' +
-      '</div>' +
-      '<div class="row-sub">Treasury: $' + fmtNum(econ.resources.money || 0) + ' · Stock: ' + fmtNum(econ.resources[sel] || 0) + '</div>' +
-    '</div>' +
-    '<div class="sec-title">Direct Trade Offer</div>' +
-    '<div class="msg-card">' +
-      '<label class="row-sub" for="tradePartnerSel">Partner</label>' +
-      '<select id="tradePartnerSel" class="trade-select">' + nations.map((n) => '<option value="' + n.id + '"' + (n.id === partner ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + n.id + ') · ' + escHtml(engine.getRelation(me, n.id)) + '</option>').join('') + '</select>' +
-      '<div class="trade-grid">' +
-        '<div><div class="row-sub">You give</div><select id="tradeGiveRes" class="trade-select">' + RES_META.map((r) => '<option value="' + r.key + '"' + (r.key === 'money' ? ' selected' : '') + '>' + r.label + '</option>').join('') + '</select>' +
-        '<input id="tradeGiveAmt" class="trade-input" type="number" min="1" value="2000" inputmode="numeric"></div>' +
-        '<div><div class="row-sub">You receive</div><select id="tradeWantRes" class="trade-select">' + mk.resources.map((r) => '<option value="' + r + '"' + (r === sel ? ' selected' : '') + '>' + escHtml(RES_LABEL[r]) + '</option>').join('') + '</select>' +
-        '<input id="tradeWantAmt" class="trade-input" type="number" min="1" value="800" inputmode="numeric"></div>' +
-      '</div>' +
-      '<div class="btn-row"><button class="btn gold flex1" id="tradeSendBtn">' + SVG.send + ' Propose Trade</button></div>' +
-      (offers.length ? '<div class="row-sub" style="margin-top:6px">Recent offers:</div>' + offers.map((o) => '<div class="row-sub">' + escHtml(o.fromId) + ' → ' + escHtml(o.toId) + ': ' + escHtml(fmtCost(o.give)) + ' for ' + escHtml(fmtCost(o.want)) + ' · <b>' + escHtml(o.status) + '</b>' + (o.reason ? ' (' + escHtml(o.reason) + ')' : '') + '</div>').join('') : '') +
-    '</div>';
-
-  bindAlliesTabs(ctx);
-  sheetBody.querySelectorAll('[data-mres]').forEach((b) => b.addEventListener('click', () => { state.marketRes = b.dataset.mres; ctx.renderActiveSheet(); }));
-  sheetBody.querySelectorAll('[data-mamt]').forEach((b) => b.addEventListener('click', () => { state.marketAmt = Number(b.dataset.mamt); ctx.renderActiveSheet(); }));
-  sheetBody.querySelector('#mBuyBtn')?.addEventListener('click', () => {
-    const res = engine.buyResource(me, sel, amt);
-    ctx.showToast(res.ok ? 'Bought ' + fmtNum(res.amount) + ' ' + RES_LABEL[sel] + ' for $' + fmtNum(res.cost) : res.error, !res.ok);
-    ctx.refreshAll(); ctx.saveGame();
-  });
-  sheetBody.querySelector('#mSellBtn')?.addEventListener('click', () => {
-    const res = engine.sellResource(me, sel, amt);
-    ctx.showToast(res.ok ? 'Sold ' + fmtNum(res.amount) + ' ' + RES_LABEL[sel] + ' for $' + fmtNum(res.revenue) : res.error, !res.ok);
-    ctx.refreshAll(); ctx.saveGame();
-  });
-  sheetBody.querySelector('#tradePartnerSel')?.addEventListener('change', (e) => { state.tradePartner = e.target.value; });
-  sheetBody.querySelector('#tradeSendBtn')?.addEventListener('click', () => {
-    const to = sheetBody.querySelector('#tradePartnerSel').value;
-    const give = { [sheetBody.querySelector('#tradeGiveRes').value]: Number(sheetBody.querySelector('#tradeGiveAmt').value) };
-    const want = { [sheetBody.querySelector('#tradeWantRes').value]: Number(sheetBody.querySelector('#tradeWantAmt').value) };
-    const res = engine.proposeTrade(me, to, give, want);
-    ctx.showToast(res.ok ? (res.offer.status === 'accepted' ? to + ' accepted your trade!' : to + ' rejected: ' + (res.offer.reason || '')) : res.error, !res.ok || res.offer.status !== 'accepted');
-    ctx.refreshAll(); ctx.saveGame();
-  });
-}
-
-function renderIntelSubTab(ctx) {
-  const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
-  const me = state.playerNationId;
-  const types = engine.getAgentTypes();
-  const agents = engine.getAgents(me);
-  const active = agents.filter((a) => a.active);
-  sheetTitle.textContent = 'Intelligence & Agents';
-  sheetSub.textContent = plural(active.length, 'active agent') + ' · daily Money upkeep';
-  sheetBackBtn.classList.add('hidden');
-  const targets = Object.values(engine.state.nations).filter((n) => n.id !== me)
-    .sort((a, b) => { const wa = engine.getRelation(me, a.id) === 'war' ? 0 : 1, wb = engine.getRelation(me, b.id) === 'war' ? 0 : 1; return wa - wb || a.name.localeCompare(b.name); });
-  const target = state.intelTarget && engine.state.nations[state.intelTarget] ? state.intelTarget : (targets[0] && targets[0].id);
-  const type = state.intelType && types[state.intelType] ? state.intelType : 'recon';
-  sheetBody.innerHTML = alliesTabBar(state) +
-    '<div class="msg-card">' +
-      '<label class="row-sub" for="intelTargetSel">Target country</label>' +
-      '<select id="intelTargetSel" class="trade-select">' + targets.map((n) => '<option value="' + n.id + '"' + (n.id === target ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + n.id + ') · ' + escHtml(engine.getRelation(me, n.id)) + '</option>').join('') + '</select>' +
-      '<div class="intel-types">' + Object.values(types).map((t) => '<button class="intel-card' + (t.id === type ? ' selected' : '') + '" data-itype="' + t.id + '"><div class="row-title">' + escHtml(t.name) + '</div><div class="row-sub">' + escHtml(t.desc) + '</div><div class="row-sub">$' + t.upkeep + '/day · deploy $' + (t.upkeep * 3) + '</div></button>').join('') + '</div>' +
-      '<div class="btn-row"><button class="btn primary flex1" id="deployAgentBtn">Deploy ' + escHtml(types[type].name) + ' to ' + escHtml(target) + '</button></div>' +
-    '</div>' +
-    '<div class="sec-title sec-split"><span>Active Agents · ' + plural(active.length, 'agent') + '</span><span class="sec-right">Daily upkeep $' + fmtNum(active.reduce((t, a) => t + ((types[a.type] && types[a.type].upkeep) || 0), 0)) + '</span></div>' +
-    (agents.length ? agents.slice().reverse().map((a) => '<div class="row-card"><div class="row-main"><div class="row-title">' + escHtml(types[a.type].name) + ' · ' + escHtml(engine.state.nations[a.targetId]?.name || a.targetId) + '</div>' +
-      '<div class="row-sub">' + (a.active ? 'Active' : 'Inactive (' + escHtml(a.endedReason || 'recalled') + ')') + ' · since Day ' + a.deployedDay + ' · ' + plural(a.ops, 'op') + ' · ' + plural(a.successes, 'success', 'successes') + '</div></div>' +
-      (a.active ? '<div class="row-actions"><button class="btn" data-recall="' + a.id + '">Recall</button></div>' : '') + '</div>').join('') : '<div class="row-sub">No agents deployed. Recon reveals fogged enemy stacks and destinations inside the target country.</div>');
-  bindAlliesTabs(ctx);
-  sheetBody.querySelector('#intelTargetSel')?.addEventListener('change', (e) => { state.intelTarget = e.target.value; ctx.renderActiveSheet(); });
-  sheetBody.querySelectorAll('[data-itype]').forEach((b) => b.addEventListener('click', () => { state.intelType = b.dataset.itype; ctx.renderActiveSheet(); }));
-  sheetBody.querySelector('#deployAgentBtn')?.addEventListener('click', () => {
-    const res = engine.deployAgent(me, target, type);
-    ctx.showToast(res.ok ? types[type].name + ' deployed to ' + target : res.error, !res.ok);
-    ctx.refreshAll(); ctx.saveGame();
-  });
-  sheetBody.querySelectorAll('[data-recall]').forEach((b) => b.addEventListener('click', () => {
-    engine.recallAgent(me, b.dataset.recall);
-    ctx.refreshAll(); ctx.saveGame();
-  }));
-}
-
-export function renderCoalitionSheet(ctx) {
-  const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
-  const coalitions = engine.getCoalitions();
-  const myCoalId = engine.state.nations[state.playerNationId]?.coalitionId;
-  sheetTitle.textContent = 'Coalition & Allies';
-  sheetSub.textContent = myCoalId ? 'Shared military vision active with allies' : 'Non-Aligned — apply to join a coalition';
-  sheetBackBtn.classList.add('hidden');
-  if (state.alliesSubTab === 'market') return renderMarketSubTab(ctx);
-  if (state.alliesSubTab === 'intel') return renderIntelSubTab(ctx);
-
-  sheetBody.innerHTML = alliesTabBar(state) + coalitions.map((c) => {
-    const isMember = c.members.includes(state.playerNationId);
-    const resMoney = c.reserve?.money || 0;
-    return '<div class="msg-card">' +
-      '<div class="msg-head">' +
-        '<div class="row-title">' + escHtml(c.shortName || c.name) + '</div>' +
-        (isMember ? '<span class="tag-pill ally">Member</span>' : '<span class="tag-pill">' + plural(c.members.length, 'nation') + '</span>') +
-      '</div>' +
-      '<div class="row-sub">Leader: ' + escHtml(c.leaderId) + ' · Reserve Cash: ' + fmtNum(resMoney) + ' · 10% daily · 50% exit refund</div>' +
-      '<div class="pill-row" style="margin-top:7px">' +
-        c.members.slice(0, 10).map((m) => '<span class="tag-pill' + (m === state.playerNationId ? ' blue' : '') + '">' + escHtml(m) + '</span>').join('') +
-        (c.members.length > 10 ? '<span class="tag-pill">+' + (c.members.length - 10) + '</span>' : '') +
-      '</div>' +
-      '<div class="btn-row">' +
-        (isMember
-          ? '<button class="btn danger" data-leave-coal="1">Leave (50% Refund)</button>'
-          : !myCoalId
-          ? '<button class="btn primary" data-apply-coal="' + escHtml(c.id) + '">Apply to Join</button>'
-          : '') +
-      '</div>' +
-    '</div>';
-  }).join('');
-
-  bindAlliesTabs(ctx);
-  sheetBody.querySelectorAll('[data-apply-coal]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const res = engine.applyToCoalition(state.playerNationId, b.dataset.applyCoal);
-      ctx.showToast(res.ok ? 'Coalition application submitted' : (res.error || 'Failed'), !res.ok);
-      ctx.refreshAll(); ctx.saveGame();
-    });
-  });
-  sheetBody.querySelector('[data-leave-coal]')?.addEventListener('click', () => {
-    const res = engine.leaveCoalition(state.playerNationId);
-    ctx.showToast(res.ok ? 'Left coalition (50% reserve refunded)' : (res.error || 'Failed'), !res.ok);
-    ctx.refreshAll(); ctx.saveGame();
-  });
-}
-
-export function renderCommsSheet(ctx) {
-  const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
-  const sub = state.commsSubTab || 'news';
-  const news = [...engine.getNewspaper()].reverse();
-  const msgs = [...engine.getUNMessages({ viewerNationId: state.playerNationId })].reverse();
-  const peaceOffers = engine.getPeaceOffers(state.playerNationId) || [];
-
-  sheetTitle.textContent = 'Comms & World News';
-  sheetSub.textContent = plural(news.length, 'bulletin') + ' · ' + plural(msgs.length, 'dispatch', 'dispatches');
+  sheetTitle.textContent = 'Resource Market & Trades';
+  sheetSub.textContent = plural(wp.totalWars, 'active war') + ' · Fee ' + mk.feePct + '% · Treasury $' + fmtNum(econ.resources.money || 0);
   sheetBackBtn.classList.add('hidden');
 
-  const tabsHtml =
+  const subBar =
     '<div class="chip-bar">' +
-      '<button class="chip-btn' + (sub === 'inbox' ? ' active' : '') + '" data-csub="inbox">Inbox (' + msgs.length + ')</button>' +
-      '<button class="chip-btn' + (sub === 'diplomacy' ? ' active' : '') + '" data-csub="diplomacy">Diplomacy</button>' +
-      '<button class="chip-btn' + (sub === 'news' ? ' active' : '') + '" data-csub="news">World News (' + news.length + ')</button>' +
+      '<button class="chip-btn' + (sub === 'market' ? ' active' : '') + '" data-mk-sub="market">Global Market</button>' +
+      '<button class="chip-btn' + (sub === 'trades' ? ' active' : '') + '" data-mk-sub="trades">Direct Trades</button>' +
     '</div>';
 
-  let bodyHtml = '';
-  if (sub === 'inbox') {
-    const myCoal = engine.state.nations[state.playerNationId]?.coalitionId;
-    const majorTargets = ['RUS', 'CHN', 'IND', 'GBR', 'FRA', 'DEU', 'IRN', 'ISR', 'UKR', 'JPN', 'SAU'].filter((x) => x !== state.playerNationId);
-    const rec = state.commsRecipient || (myCoal ? 'COALITION' : 'RUS');
-    bodyHtml =
-      '<div class="msg-card">' +
-        '<div class="row-title" style="margin-bottom:6px">Send Diplomatic Dispatch</div>' +
-        '<select id="commsTarget" class="select-input" style="width:100%">' +
-          (myCoal ? '<option value="COALITION"' + (rec === 'COALITION' ? ' selected' : '') + '>Coalition Channel (Allies)</option>' : '') +
-          '<option value="GLOBAL"' + (rec === 'GLOBAL' ? ' selected' : '') + '>UN Global Floor</option>' +
-          majorTargets.map((iso) => '<option value="' + iso + '"' + (rec === iso ? ' selected' : '') + '>Private: ' + escHtml(engine.state.nations[iso]?.name || iso) + ' (' + iso + ')</option>').join('') +
-        '</select>' +
-        '<div class="input-row">' +
-          '<input id="commsInput" class="text-input" type="text" placeholder="Type encrypted dispatch…">' +
-          '<button id="commsSendBtn" class="btn primary">' + SVG.send + ' Send</button>' +
+  if (sub === 'market') {
+    const price = mk.prices[sel];
+    const base = mk.basePrices[sel];
+    const chg = ((price / base) - 1) * 100;
+    const buyCost = Math.ceil(price * amt * (1 + mk.feePct / 100));
+    const sellRev = Math.floor(price * amt * (1 - mk.feePct / 100));
+
+    sheetBody.innerHTML =
+      subBar +
+      '<div class="market-chart-box">' +
+        '<div class="msg-head">' +
+          '<div class="row-title">' + SVG[sel] + ' ' + escHtml(RES_LABEL[sel]) + ' · $' + price.toFixed(2) + '</div>' +
+          '<span class="tag-pill ' + (chg > 5 ? 'red' : 'blue') + '">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '% vs base</span>' +
         '</div>' +
+        sparkline(mk.history[sel]) +
+        '<div class="lot-bar">' +
+          '<span class="lot-lbl">Lot</span>' +
+          [[100, '100'], [500, '500'], [1000, '1K']].map(([v, lbl]) =>
+            '<button class="lot-chip' + (amt === v ? ' active' : '') + '" data-mamt="' + v + '">' + lbl + '</button>'
+          ).join('') +
+        '</div>' +
+        '<div class="btn-row" style="margin-top:0">' +
+          '<button class="btn gold flex1" id="mBuyBtn">Buy ' + fmtNum(amt) + ' · $' + fmtNum(buyCost) + '</button>' +
+          '<button class="btn primary flex1" id="mSellBtn">Sell ' + fmtNum(amt) + ' · $' + fmtNum(sellRev) + '</button>' +
+        '</div>' +
+        '<div class="row-sub" style="margin-top:6px">Stock: ' + fmtNum(econ.resources[sel] || 0) + ' · Treasury: $' + fmtNum(econ.resources.money || 0) + '</div>' +
       '</div>' +
-      (msgs.length === 0
-        ? '<div class="row-sub">No messages yet. Send a private or coalition dispatch above.</div>'
-        : msgs.slice(0, 25).map((m) =>
-            '<div class="msg-card">' +
-              '<div class="msg-head"><span class="msg-sender">' + escHtml(m.senderId) + ' → ' + escHtml(m.scope === 'coalition' ? 'Coalition' : m.scope === 'bilateral' ? (m.recipientId || 'Direct') : 'UN Global') + '</span><span class="msg-time">Day ' + (m.day || 1) + '</span></div>' +
-              '<div class="msg-body">' + escHtml(m.body || m.text || '') + '</div>' +
-            '</div>'
-          ).join(''));
-  } else if (sub === 'diplomacy') {
-    const keyNations = ['RUS', 'CHN', 'IND', 'IRN', 'ISR', 'UKR', 'GBR', 'FRA', 'DEU', 'JPN', 'PRK', 'SAU', 'CUB', 'TWN'].filter((x) => x !== state.playerNationId);
-    const offersHtml = peaceOffers.length
-      ? '<div class="sec-title">Incoming Peace Offers</div>' + peaceOffers.map((o) =>
-          '<div class="msg-card"><div class="row-title">Peace Proposal from ' + escHtml(o.fromId) + '</div>' +
-          '<div class="btn-row"><button class="btn ally flex1" data-acc-peace="' + escHtml(o.fromId) + '">Accept</button><button class="btn danger flex1" data-rej-peace="' + escHtml(o.fromId) + '">Reject</button></div></div>'
-        ).join('')
-      : '';
-    bodyHtml = offersHtml + keyNations.map((iso) => {
-      const n = engine.state.nations[iso];
-      if (!n) return '';
-      const rel = engine.getRelation(state.playerNationId, iso);
-      const pillCls = rel === 'war' ? 'red' : rel === 'coalition' ? 'ally' : rel === 'right_of_way' ? 'blue' : '';
-      return '<div class="row-card">' +
-        '<div class="row-main"><div class="row-title">' + escHtml(n.name) + ' (' + iso + ')</div>' +
-        '<div class="row-sub">Power ' + fmtNum(n.powerIndex || 0) + ' · GDP $' + fmtNum(n.gdpBillions || 0) + 'B</div></div>' +
-        '<span class="tag-pill ' + pillCls + '">' + escHtml(rel) + '</span>' +
-        '<button class="btn" data-quick-msg="' + iso + '" aria-label="Message ' + iso + '">' + SVG.send + '</button>' +
+      '<div class="sec-title">Commodity Exchange</div>' +
+      '<div class="card-list">' +
+      mk.resources.map((r) => {
+        const p = mk.prices[r];
+        const c = ((p / mk.basePrices[r]) - 1) * 100;
+        return '<button class="market-row' + (r === sel ? ' selected' : '') + '" data-mres="' + r + '" style="text-align:left;cursor:pointer">' +
+          '<div>' +
+            '<div class="row-title">' + SVG[r] + ' ' + escHtml(RES_LABEL[r]) + '</div>' +
+            '<div class="row-sub">Owned: ' + fmtNum(econ.resources[r] || 0) + '</div>' +
+          '</div>' +
+          '<div style="text-align:right">' +
+            '<span class="market-price">$' + p.toFixed(2) + '</span>' +
+            '<span class="market-mod ' + (c >= 0 ? 'pos-txt' : 'neg-txt') + '">' + (c >= 0 ? '+' : '') + c.toFixed(1) + '%</span>' +
+          '</div>' +
+        '</button>';
+      }).join('') +
       '</div>';
-    }).join('');
+
+    sheetBody.querySelectorAll('[data-mres]').forEach((b) => {
+      b.addEventListener('click', () => { state.marketRes = b.dataset.mres; ctx.renderActiveSheet(); });
+    });
+    sheetBody.querySelectorAll('[data-mamt]').forEach((b) => {
+      b.addEventListener('click', () => { state.marketAmt = Number(b.dataset.mamt); ctx.renderActiveSheet(); });
+    });
+    sheetBody.querySelector('#mBuyBtn')?.addEventListener('click', () => {
+      const res = engine.buyResource(me, sel, amt);
+      ctx.showToast(res.ok ? 'Bought ' + fmtNum(amt) + ' ' + RES_LABEL[sel] + ' for $' + fmtNum(res.cost) : (res.error || 'Trade failed'), !res.ok);
+      if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+    });
+    sheetBody.querySelector('#mSellBtn')?.addEventListener('click', () => {
+      const res = engine.sellResource(me, sel, amt);
+      ctx.showToast(res.ok ? 'Sold ' + fmtNum(amt) + ' ' + RES_LABEL[sel] + ' for $' + fmtNum(res.revenue) : (res.error || 'Trade failed'), !res.ok);
+      if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+    });
   } else {
-    bodyHtml = news.slice(0, 30).map((a) =>
-      '<div class="msg-card">' +
-        '<div class="msg-head"><span class="msg-sender">' + escHtml(a.headline || a.title || 'World Bulletin') + '</span><span class="msg-time">D' + (a.day || 1) + '</span></div>' +
-        '<div class="msg-body">' + escHtml(a.body || '') + '</div>' +
-      '</div>'
-    ).join('');
-  }
+    const nations = Object.values(engine.state.nations)
+      .filter((n) => n.id !== me && engine.getRelation(me, n.id) !== 'war')
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const partner = state.tradePartner && engine.state.nations[state.tradePartner] ? state.tradePartner : (nations[0]?.id || 'GBR');
+    const offers = engine.getTradeOffers(me).slice(-10).reverse();
 
-  sheetBody.innerHTML = tabsHtml + bodyHtml;
+    sheetBody.innerHTML =
+      subBar +
+      '<div class="sec-title"><span>Bilateral Trade Offers</span>' +
+        '<button class="btn gold sm" id="toggleTradeCompBtn">' + (state.tradeComposerOpen ? 'Close' : '+ New Trade Offer') + '</button>' +
+      '</div>' +
+      (state.tradeComposerOpen
+        ? '<div class="composer-box">' +
+            '<div class="composer-title">Create Direct Trade Offer</div>' +
+            '<div class="field-stack">' +
+              '<select id="tradePartnerSel" class="field-select">' +
+                nations.map((n) => '<option value="' + n.id + '"' + (n.id === partner ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + n.id + ') · ' + escHtml(engine.getRelation(me, n.id)) + '</option>').join('') +
+              '</select>' +
+              '<div class="stat-grid" style="margin-bottom:0">' +
+                '<div><div class="stat-k" style="margin-bottom:4px">You Offer</div>' +
+                  '<select id="tradeGiveRes" class="field-select" style="margin-bottom:4px">' + RES_META.map((r) => '<option value="' + r.key + '"' + (r.key === 'money' ? ' selected' : '') + '>' + r.label + '</option>').join('') + '</select>' +
+                  '<input id="tradeGiveAmt" class="field-input" type="number" min="50" step="50" value="1000">' +
+                '</div>' +
+                '<div><div class="stat-k" style="margin-bottom:4px">You Request</div>' +
+                  '<select id="tradeWantRes" class="field-select" style="margin-bottom:4px">' + RES_META.map((r) => '<option value="' + r.key + '"' + (r.key === 'fuel' ? ' selected' : '') + '>' + r.label + '</option>').join('') + '</select>' +
+                  '<input id="tradeWantAmt" class="field-input" type="number" min="50" step="50" value="500">' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<button class="btn gold flex1" id="sendTradeOfferBtn" style="width:100%">Send Trade Offer</button>' +
+          '</div>'
+        : '') +
+      '<div class="card-list">' +
+      (offers.length === 0
+        ? '<div class="row-sub">No direct trades yet. Tap "+ New Trade Offer" above to propose a bilateral resource swap.</div>'
+        : offers.map((o) =>
+            '<div class="msg-card">' +
+              '<div class="msg-head">' +
+                '<span class="msg-from">' + escHtml(o.fromId) + ' ↔ ' + escHtml(o.toId) + '</span>' +
+                '<span class="tag-pill ' + (o.status === 'accepted' ? 'ally' : 'red') + '">' + escHtml(o.status) + '</span>' +
+              '</div>' +
+              '<div class="row-sub">Give: ' + escHtml(fmtCost(o.give)) + ' · Want: ' + escHtml(fmtCost(o.want)) + '</div>' +
+            '</div>'
+          ).join('')) +
+      '</div>';
 
-  sheetBody.querySelectorAll('[data-csub]').forEach((b) => {
-    b.addEventListener('click', () => { state.commsSubTab = b.dataset.csub; ctx.renderActiveSheet(); });
-  });
-  sheetBody.querySelectorAll('[data-quick-msg]').forEach((b) => {
-    b.addEventListener('click', () => {
-      state.commsRecipient = b.dataset.quickMsg;
-      state.commsSubTab = 'inbox';
+    sheetBody.querySelector('#toggleTradeCompBtn')?.addEventListener('click', () => {
+      state.tradeComposerOpen = !state.tradeComposerOpen;
       ctx.renderActiveSheet();
     });
-  });
-  sheetBody.querySelector('#commsSendBtn')?.addEventListener('click', () => {
-    const tgt = sheetBody.querySelector('#commsTarget')?.value || 'GLOBAL';
-    const inp = sheetBody.querySelector('#commsInput');
-    const txt = (inp?.value || '').trim();
-    if (!txt) return;
-    const myCoal = engine.state.nations[state.playerNationId]?.coalitionId;
-    const payload = tgt === 'COALITION'
-      ? { senderId: state.playerNationId, scope: 'coalition', coalitionId: myCoal, body: txt }
-      : tgt === 'GLOBAL'
-      ? { senderId: state.playerNationId, scope: 'global', body: txt }
-      : { senderId: state.playerNationId, scope: 'bilateral', recipientId: tgt, body: txt };
-    engine.postUNMessage(payload);
-    ctx.showToast('Dispatch transmitted');
-    ctx.refreshAll(); ctx.saveGame();
-  });
-  sheetBody.querySelectorAll('[data-acc-peace]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const res = engine.acceptPeace(state.playerNationId, b.dataset.accPeace);
-      ctx.showToast(res.ok ? 'Peace signed with ' + b.dataset.accPeace : (res.error || 'Failed'), !res.ok);
-      ctx.refreshAll(); ctx.saveGame();
+    sheetBody.querySelector('#tradePartnerSel')?.addEventListener('change', (e) => { state.tradePartner = e.target.value; });
+    sheetBody.querySelector('#sendTradeOfferBtn')?.addEventListener('click', () => {
+      const to = sheetBody.querySelector('#tradePartnerSel').value;
+      const gRes = sheetBody.querySelector('#tradeGiveRes').value;
+      const gAmt = Number(sheetBody.querySelector('#tradeGiveAmt').value) || 0;
+      const wRes = sheetBody.querySelector('#tradeWantRes').value;
+      const wAmt = Number(sheetBody.querySelector('#tradeWantAmt').value) || 0;
+      const res = engine.proposeTrade(me, to, { [gRes]: gAmt }, { [wRes]: wAmt });
+      ctx.showToast(res.ok ? (res.accepted ? to + ' accepted trade!' : (res.reason || to + ' declined')) : (res.error || 'Trade error'), !res.ok || !res.accepted);
+      if (res.ok) { state.tradeComposerOpen = false; ctx.refreshAll(); ctx.saveGame(); }
     });
+  }
+
+  sheetBody.querySelectorAll('[data-mk-sub]').forEach((b) => {
+    b.addEventListener('click', () => { state.marketSubTab = b.dataset.mkSub; ctx.renderActiveSheet(); });
   });
-  sheetBody.querySelectorAll('[data-rej-peace]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const res = engine.rejectPeace(state.playerNationId, b.dataset.rejPeace);
-      ctx.showToast(res.ok ? 'Peace rejected' : (res.error || 'Failed'), !res.ok);
-      ctx.refreshAll(); ctx.saveGame();
+}
+
+// =========================================================================
+// DIPLO HUB — Nations | Coalitions (+ Create) | Inbox | Intel | War Room
+// =========================================================================
+const DIPLO_TABS = [
+  ['nations', 'Nations'],
+  ['coalitions', 'Coalitions'],
+  ['inbox', 'Inbox'],
+  ['intel', 'Intel'],
+  ['warroom', 'War Room'],
+];
+
+export function renderDiploSheet(ctx) {
+  const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
+  const me = state.playerNationId;
+  const sub = state.diploSubTab || 'nations';
+  sheetBackBtn.classList.add('hidden');
+
+  const tabBar =
+    '<div class="chip-bar">' +
+    DIPLO_TABS.map(([id, lbl]) =>
+      '<button class="chip-btn' + (sub === id ? ' active' : '') + '" data-diplo-tab="' + id + '">' + lbl + '</button>'
+    ).join('') +
+    '</div>';
+
+  if (sub === 'nations') {
+    sheetTitle.textContent = 'Diplomacy · Nations';
+    sheetSub.textContent = 'Relations, Right of Way, Trade & War Declarations';
+    const q = (state.nationsSearch || '').trim().toLowerCase();
+    const priority = ['RUS', 'CHN', 'IND', 'IRN', 'UKR', 'GBR', 'FRA', 'DEU', 'JPN', 'KOR', 'PRK', 'ISR', 'SAU', 'TUR', 'BRA', 'CAN', 'MEX', 'POL', 'TWN', 'CUB'];
+    const allNations = Object.values(engine.state.nations)
+      .filter((n) => n.id !== me && (!q || n.name.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)))
+      .sort((a, b) => {
+        const ra = engine.getRelation(me, a.id) === 'war' ? -2 : (priority.includes(a.id) ? -1 : 0);
+        const rb = engine.getRelation(me, b.id) === 'war' ? -2 : (priority.includes(b.id) ? -1 : 0);
+        if (ra !== rb) return ra - rb;
+        return (b.powerIndex || 0) - (a.powerIndex || 0);
+      })
+      .slice(0, 32);
+
+    const peaceOffers = engine.getPeaceOffers(me).filter((o) => o.toId === me);
+
+    sheetBody.innerHTML =
+      tabBar +
+      '<div class="field-stack">' +
+        '<input id="nationsSearchInp" class="field-input" type="search" placeholder="Search nation by name or code (e.g. Germany, JPN)…" value="' + escHtml(state.nationsSearch || '') + '">' +
+      '</div>' +
+      (peaceOffers.length
+        ? '<div class="sec-title">Incoming Peace Offers</div>' + peaceOffers.map((o) =>
+            '<div class="msg-card" style="margin-bottom:6px"><div class="row-title">Peace Proposal from ' + escHtml(o.fromId) + '</div>' +
+            '<div class="btn-row"><button class="btn ally sm flex1" data-acc-peace="' + escHtml(o.fromId) + '">Accept Peace</button><button class="btn danger sm flex1" data-rej-peace="' + escHtml(o.fromId) + '">Reject</button></div></div>'
+          ).join('')
+        : '') +
+      '<div class="card-list">' +
+      allNations.map((n) => {
+        const rel = engine.getRelation(me, n.id);
+        const relCls = rel === 'war' ? 'red' : rel === 'coalition' ? 'ally' : rel === 'right_of_way' ? 'blue' : '';
+        const relLbl = rel === 'right_of_way' ? 'Right of Way' : rel === 'coalition' ? 'Coalition' : rel === 'war' ? 'At War' : 'Peace';
+        return '<div class="city-card">' +
+          '<div class="city-card-head">' +
+            '<div>' +
+              '<div class="row-title">' + escHtml(n.name) + ' <span class="tag-pill">' + n.id + '</span></div>' +
+              '<div class="row-sub">Power Index ' + Math.round(n.powerIndex || 50) + (n.coalitionId ? ' · ' + escHtml(engine.state.coalitions[n.coalitionId]?.shortName || n.coalitionId) : '') + '</div>' +
+            '</div>' +
+            '<span class="tag-pill ' + relCls + '">' + relLbl + '</span>' +
+          '</div>' +
+          '<div class="btn-row">' +
+            '<button class="btn sm" data-dip-msg="' + n.id + '">Message</button>' +
+            (rel !== 'war' ? '<button class="btn sm" data-dip-trade="' + n.id + '">Trade</button>' : '') +
+            (rel !== 'war' && rel !== 'coalition'
+              ? '<button class="btn sm' + (rel === 'right_of_way' ? ' primary' : '') + '" data-dip-row="' + n.id + '" data-row-on="' + (rel === 'right_of_way' ? '0' : '1') + '">' + (rel === 'right_of_way' ? 'Revoke Map' : 'Share Map') + '</button>'
+              : '') +
+            (rel === 'war'
+              ? '<button class="btn ally sm" data-dip-peace="' + n.id + '">Offer Peace</button>'
+              : '<button class="btn danger sm" data-dip-war="' + n.id + '">Declare War</button>') +
+          '</div>' +
+        '</div>';
+      }).join('') +
+      '</div>';
+
+    sheetBody.querySelector('#nationsSearchInp')?.addEventListener('input', (e) => {
+      state.nationsSearch = e.target.value;
+      ctx.renderActiveSheet();
     });
+    sheetBody.querySelectorAll('[data-dip-msg]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.commsRecipient = b.dataset.dipMsg;
+        state.diploSubTab = 'inbox';
+        ctx.renderActiveSheet();
+      });
+    });
+    sheetBody.querySelectorAll('[data-dip-trade]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.tradePartner = b.dataset.dipTrade;
+        state.marketSubTab = 'trades';
+        state.tradeComposerOpen = true;
+        ctx.openSheet('market');
+      });
+    });
+    sheetBody.querySelectorAll('[data-dip-row]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const on = b.dataset.rowOn === '1';
+        const res = engine.setRightOfWay(me, b.dataset.dipRow, on);
+        ctx.showToast(res.ok ? (on ? 'Right of Way & Shared Map granted to ' + b.dataset.dipRow : 'Right of Way revoked for ' + b.dataset.dipRow) : (res.error || 'Failed'), !res.ok);
+        if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+      });
+    });
+    sheetBody.querySelectorAll('[data-dip-war]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.declareWar(me, b.dataset.dipWar);
+        ctx.showToast(res.ok ? 'War declared on ' + b.dataset.dipWar : (res.error || 'Cannot declare war'), !res.ok);
+        if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+      });
+    });
+    sheetBody.querySelectorAll('[data-dip-peace]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.proposePeace(me, b.dataset.dipPeace);
+        ctx.showToast(res.ok ? 'Peace offered to ' + b.dataset.dipPeace : (res.error || 'Failed'), !res.ok);
+        if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+      });
+    });
+    sheetBody.querySelectorAll('[data-acc-peace]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.acceptPeace(me, b.dataset.accPeace);
+        ctx.showToast(res.ok ? 'Peace treaty signed with ' + b.dataset.accPeace : (res.error || 'Failed'), !res.ok);
+        if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+      });
+    });
+    sheetBody.querySelectorAll('[data-rej-peace]').forEach((b) => {
+      b.addEventListener('click', () => {
+        engine.rejectPeace(me, b.dataset.rejPeace);
+        ctx.refreshAll(); ctx.saveGame();
+      });
+    });
+  } else if (sub === 'coalitions') {
+    const myNation = engine.state.nations[me];
+    const myCoal = myNation?.coalitionId ? engine.state.coalitions[myNation.coalitionId] : null;
+    sheetTitle.textContent = 'Coalitions';
+    sheetSub.textContent = myCoal ? (myCoal.name + ' · Shared Vision & 10% Reserve') : 'Join or create a strategic alliance';
+
+    sheetBody.innerHTML =
+      tabBar +
+      '<div class="sec-title"><span>Alliance Command</span>' +
+        '<button class="btn gold sm" id="toggleCoalCompBtn">' + (state.coalComposerOpen ? 'Close' : '+ Create Coalition') + '</button>' +
+      '</div>' +
+      (state.coalComposerOpen
+        ? '<div class="composer-box">' +
+            '<div class="composer-title">Found New Coalition</div>' +
+            (myCoal
+              ? '<div class="row-sub" style="margin-bottom:8px;color:#ffd47d">You are currently in <b>' + escHtml(myCoal.name) + '</b>. Leave your current coalition first to found a new alliance.</div>' +
+                '<button class="btn danger sm" id="leaveBeforeCreateBtn">Leave ' + escHtml(myCoal.shortName || myCoal.name) + ' (50% Refund)</button>'
+              : '<div class="field-stack">' +
+                  '<input id="coalNameInp" class="field-input" type="text" maxlength="48" placeholder="Coalition Name (e.g. Atlantic Shield Pact)">' +
+                  '<input id="coalTagInp" class="field-input" type="text" maxlength="14" placeholder="Short Tag / Code (e.g. ATLS)">' +
+                  '<textarea id="coalDescInp" class="field-area" placeholder="Charter & strategic objectives…"></textarea>' +
+                '</div>' +
+                '<button class="btn gold flex1" id="createCoalSubmitBtn" style="width:100%">Create Coalition as Leader</button>') +
+          '</div>'
+        : '') +
+      (myCoal
+        ? '<div class="country-banner" style="border-left-color:var(--green)">' +
+            '<div><div class="cb-name">' + escHtml(myCoal.name) + ' (' + escHtml(myCoal.shortName) + ')</div>' +
+            '<div class="cb-sub">Leader: ' + escHtml(myCoal.leaderId) + ' · ' + plural(myCoal.members.length, 'member') + ' · Reserve $' + fmtNum(myCoal.reserve?.money || 0) + '</div></div>' +
+            '<button class="btn danger sm" id="leaveCoalBtn">Leave</button>' +
+          '</div>'
+        : '') +
+      '<div class="sec-title">World Coalitions (' + Object.keys(engine.state.coalitions).length + ')</div>' +
+      '<div class="card-list">' +
+      Object.values(engine.state.coalitions).map((c) => {
+        const isMine = myCoal && myCoal.id === c.id;
+        return '<div class="city-card">' +
+          '<div class="city-card-head">' +
+            '<div>' +
+              '<div class="row-title">' + escHtml(c.name) + ' <span class="tag-pill">' + escHtml(c.shortName || c.id) + '</span>' + (isMine ? '<span class="tag-pill ally">Member</span>' : '') + '</div>' +
+              '<div class="row-sub">Leader: ' + escHtml(c.leaderId) + ' · Reserve $' + fmtNum(c.reserve?.money || 0) + '</div>' +
+              (c.description ? '<div class="row-sub">' + escHtml(c.description) + '</div>' : '') +
+            '</div>' +
+            (!myCoal ? '<button class="btn primary sm" data-apply-coal="' + escHtml(c.id) + '">Apply</button>' : '') +
+          '</div>' +
+          '<div class="pill-row" style="margin-bottom:0">' +
+            c.members.slice(0, 10).map((m) => '<span class="tag-pill' + (m === c.leaderId ? ' gold' : '') + '">' + m + '</span>').join('') +
+            (c.members.length > 10 ? '<span class="tag-pill">+' + (c.members.length - 10) + '</span>' : '') +
+          '</div>' +
+        '</div>';
+      }).join('') +
+      '</div>';
+
+    sheetBody.querySelector('#toggleCoalCompBtn')?.addEventListener('click', () => {
+      state.coalComposerOpen = !state.coalComposerOpen;
+      ctx.renderActiveSheet();
+    });
+    sheetBody.querySelector('#leaveBeforeCreateBtn')?.addEventListener('click', () => {
+      const res = engine.leaveCoalition(me);
+      ctx.showToast(res.ok ? 'Left coalition — you can now create a new one' : (res.error || 'Error'), !res.ok);
+      if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+    });
+    sheetBody.querySelector('#leaveCoalBtn')?.addEventListener('click', () => {
+      const res = engine.leaveCoalition(me);
+      ctx.showToast(res.ok ? 'Exited coalition (50% reserve refunded)' : (res.error || 'Error'), !res.ok);
+      if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+    });
+    sheetBody.querySelector('#createCoalSubmitBtn')?.addEventListener('click', () => {
+      const name = sheetBody.querySelector('#coalNameInp')?.value || '';
+      const shortName = sheetBody.querySelector('#coalTagInp')?.value || '';
+      const description = sheetBody.querySelector('#coalDescInp')?.value || '';
+      const res = engine.createCoalition(me, { name, shortName, description });
+      ctx.showToast(res.ok ? 'Coalition "' + res.coalition.name + '" founded!' : (res.error || 'Could not create coalition'), !res.ok);
+      if (res.ok) { state.coalComposerOpen = false; ctx.refreshAll(); ctx.saveGame(); }
+    });
+    sheetBody.querySelectorAll('[data-apply-coal]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.applyToCoalition(me, b.dataset.applyCoal);
+        ctx.showToast(res.ok ? 'Coalition application submitted' : (res.error || 'Cannot apply'), !res.ok);
+        if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+      });
+    });
+  } else if (sub === 'inbox') {
+    sheetTitle.textContent = 'Diplomatic Inbox';
+    sheetSub.textContent = 'Private bilateral & coalition encrypted dispatches';
+    const myCoalId = engine.state.nations[me]?.coalitionId || null;
+    const majorTargets = ['RUS', 'CHN', 'IND', 'IRN', 'GBR', 'FRA', 'DEU', 'UKR', 'JPN', 'ISR', 'SAU', 'BRA'].filter((x) => x !== me);
+    const rec = state.commsRecipient || (myCoalId ? 'COALITION' : majorTargets[0]);
+    const msgs = (engine.state.unMessages || []).filter((m) =>
+      m.scope === 'public' || m.senderId === me || m.recipientId === me || (m.scope === 'coalition' && m.coalitionId === myCoalId)
+    ).slice().reverse();
+
+    sheetBody.innerHTML =
+      tabBar +
+      '<div class="composer-box">' +
+        '<div class="composer-title">Send Encrypted Dispatch</div>' +
+        '<div class="field-stack">' +
+          '<select id="commsTargetSel" class="field-select">' +
+            (myCoalId ? '<option value="COALITION"' + (rec === 'COALITION' ? ' selected' : '') + '>Coalition Channel (' + escHtml(engine.state.coalitions[myCoalId]?.shortName || myCoalId) + ')</option>' : '') +
+            '<option value="GLOBAL"' + (rec === 'GLOBAL' ? ' selected' : '') + '>UN Security Council Floor</option>' +
+            majorTargets.map((iso) => '<option value="' + iso + '"' + (rec === iso ? ' selected' : '') + '>Private: ' + escHtml(engine.state.nations[iso]?.name || iso) + ' (' + iso + ')</option>').join('') +
+          '</select>' +
+          '<input id="commsInput" class="field-input" type="text" placeholder="Type encrypted diplomatic message…">' +
+        '</div>' +
+        '<button id="commsSendBtn" class="btn primary flex1" style="width:100%">' + SVG.send + ' Send Dispatch</button>' +
+      '</div>' +
+      '<div class="card-list">' +
+      (msgs.length === 0
+        ? '<div class="row-sub">No messages yet.</div>'
+        : msgs.slice(0, 25).map((m) =>
+            '<div class="msg-card">' +
+              '<div class="msg-head"><span class="msg-from">' + escHtml(m.senderId) + ' → ' + escHtml(m.scope === 'coalition' ? 'Coalition' : m.scope === 'bilateral' ? (m.recipientId || 'Direct') : 'UN Floor') + '</span><span class="msg-time">Day ' + (m.day || 1) + '</span></div>' +
+              '<div class="msg-body">' + escHtml(m.body || m.text || '') + '</div>' +
+            '</div>'
+          ).join('')) +
+      '</div>';
+
+    sheetBody.querySelector('#commsTargetSel')?.addEventListener('change', (e) => { state.commsRecipient = e.target.value; });
+    sheetBody.querySelector('#commsSendBtn')?.addEventListener('click', () => {
+      const target = sheetBody.querySelector('#commsTargetSel').value;
+      const text = (sheetBody.querySelector('#commsInput').value || '').trim();
+      if (!text) return;
+      const payload = target === 'COALITION'
+        ? { senderId: me, scope: 'coalition', coalitionId: myCoalId, body: text }
+        : target === 'GLOBAL'
+          ? { senderId: me, scope: 'public', body: text }
+          : { senderId: me, scope: 'bilateral', recipientId: target, body: text };
+      const res = engine.postUNMessage(payload);
+      ctx.showToast(res.ok ? 'Dispatch transmitted' : (res.error || 'Send failed'), !res.ok);
+      if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+    });
+  } else if (sub === 'intel') {
+    const types = engine.getAgentTypes();
+    const agents = engine.getAgents(me);
+    const targets = Object.values(engine.state.nations).filter((n) => n.id !== me)
+      .sort((a, b) => (engine.getRelation(me, a.id) === 'war' ? -1 : 0) - (engine.getRelation(me, b.id) === 'war' ? -1 : 0) || a.name.localeCompare(b.name));
+    const selTarget = state.intelTarget && engine.state.nations[state.intelTarget] ? state.intelTarget : (targets[0]?.id || 'IRN');
+    sheetTitle.textContent = 'Intelligence & Agents';
+    sheetSub.textContent = plural(agents.length, 'active agent') + ' · Recon, Sabotage & Economic Spy';
+
+    sheetBody.innerHTML =
+      tabBar +
+      '<div class="composer-box">' +
+        '<div class="composer-title">Deploy Covert Operative</div>' +
+        '<div class="field-stack">' +
+          '<select id="intelTargetSel" class="field-select">' +
+            targets.slice(0, 60).map((n) => '<option value="' + n.id + '"' + (n.id === selTarget ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + n.id + ') · ' + escHtml(engine.getRelation(me, n.id)) + '</option>').join('') +
+          '</select>' +
+        '</div>' +
+        '<div class="card-list">' +
+          Object.entries(types).map(([id, t]) =>
+            '<div class="row-card"><div class="row-main"><div class="row-title">' + escHtml(t.name) + '</div>' +
+            '<div class="row-sub">$' + fmtNum(t.deployCost) + ' · $' + fmtNum(t.dailyUpkeep) + '/d · ' + escHtml(t.desc) + '</div></div>' +
+            '<button class="btn gold sm" data-deploy-agent="' + id + '">Deploy</button></div>'
+          ).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="sec-title">Active Operatives (' + agents.length + ')</div>' +
+      '<div class="card-list">' +
+      (agents.length === 0
+        ? '<div class="row-sub">No agents deployed yet. Recon reveals enemy units through Fog of War.</div>'
+        : agents.map((a) =>
+            '<div class="row-card"><div class="row-main"><div class="row-title">' + escHtml(types[a.type]?.name || a.type) + ' · ' + escHtml(a.targetId) + '</div>' +
+            '<div class="row-sub">' + escHtml(a.lastReport || 'Infiltrating…') + '</div></div>' +
+            '<button class="btn danger sm" data-recall-agent="' + escHtml(a.id) + '">Recall</button></div>'
+          ).join('')) +
+      '</div>';
+
+    sheetBody.querySelector('#intelTargetSel')?.addEventListener('change', (e) => { state.intelTarget = e.target.value; });
+    sheetBody.querySelectorAll('[data-deploy-agent]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const tgt = sheetBody.querySelector('#intelTargetSel').value;
+        const res = engine.deployAgent(me, tgt, b.dataset.deployAgent);
+        ctx.showToast(res.ok ? 'Agent deployed to ' + tgt : (res.error || 'Deployment failed'), !res.ok);
+        if (res.ok) { ctx.refreshAll(); ctx.saveGame(); }
+      });
+    });
+    sheetBody.querySelectorAll('[data-recall-agent]').forEach((b) => {
+      b.addEventListener('click', () => {
+        engine.recallAgent(me, b.dataset.recallAgent);
+        ctx.showToast('Agent recalled');
+        ctx.refreshAll(); ctx.saveGame();
+      });
+    });
+  } else {
+    const wars = (engine.state.activeWars || []).filter((w) => w.active);
+    const escs = Object.values(engine.state.escalations || {});
+    sheetTitle.textContent = 'War Room & Flashpoints';
+    sheetSub.textContent = plural(wars.length, 'active conflict') + ' · Tension ' + Math.round(engine.state.globalTension || 0) + '/100';
+
+    sheetBody.innerHTML =
+      tabBar +
+      '<div class="sec-title">Active Wars</div>' +
+      '<div class="card-list">' +
+      (wars.length === 0
+        ? '<div class="row-sub">No active wars.</div>'
+        : wars.map((w) =>
+            '<div class="row-card"><div class="row-main"><div class="row-title">' + escHtml(w.name || (w.aggressor + ' vs ' + w.defender)) + '</div>' +
+            '<div class="row-sub">Day ' + (w.startedDay || 1) + ' · ' + escHtml(w.aggressor) + ' vs ' + escHtml(w.defender) + '</div></div>' +
+            '<span class="tag-pill red">Active</span></div>'
+          ).join('')) +
+      '</div>' +
+      '<div class="sec-title">Global Flashpoint Escalations</div>' +
+      '<div class="card-list">' +
+      escs.map((e) =>
+        '<div class="row-card"><div class="row-main"><div class="row-title">' + escHtml(e.name) + '</div>' +
+        '<div class="row-sub">' + (e.triggered ? 'Triggered Day ' + e.triggeredDay : 'Min Day ' + e.minDay + ' · Tension ≥ ' + e.tensionThreshold) + '</div></div>' +
+        '<span class="tag-pill ' + (e.triggered ? 'red' : 'gold') + '">' + (e.triggered ? 'LIVE' : 'WATCH') + '</span></div>'
+      ).join('') +
+      '</div>';
+  }
+
+  sheetBody.querySelectorAll('[data-diplo-tab]').forEach((b) => {
+    b.addEventListener('click', () => { state.diploSubTab = b.dataset.diploTab; ctx.renderActiveSheet(); });
+  });
+}
+
+export const renderCoalitionSheet = renderDiploSheet;
+
+// =========================================================================
+// WORLD NEWSPAPER TAB — Filter + Write Article Composer
+// =========================================================================
+export function renderCommsSheet(ctx) {
+  const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
+  const me = state.playerNationId;
+  const filter = state.newsFilter || 'all';
+  const allNews = (engine.state.newspaper || []).slice().reverse();
+  const filtered = allNews.filter((n) => {
+    if (filter === 'all') return true;
+    if (filter === 'war') return n.category === 'war';
+    if (filter === 'economy') return n.category === 'economy';
+    return n.category === 'diplomacy' || n.category === 'world' || !['war', 'economy'].includes(n.category);
+  });
+
+  sheetTitle.textContent = 'World Newspaper';
+  sheetSub.textContent = plural(allNews.length, 'published dispatch', 'published dispatches') + ' · Day ' + engine.clock.getDay();
+  sheetBackBtn.classList.add('hidden');
+
+  sheetBody.innerHTML =
+    '<div class="chip-bar">' +
+      [['all', 'All News'], ['world', 'World'], ['economy', 'Economy'], ['war', 'War']].map(([id, lbl]) =>
+        '<button class="chip-btn' + (filter === id ? ' active' : '') + '" data-news-f="' + id + '">' + lbl + '</button>'
+      ).join('') +
+    '</div>' +
+    '<div class="sec-title"><span>Global Press Wire</span>' +
+      '<button class="btn gold sm" id="toggleNewsCompBtn">' + (state.newsComposerOpen ? 'Close Composer' : '+ Write Article') + '</button>' +
+    '</div>' +
+    (state.newsComposerOpen
+      ? '<div class="composer-box">' +
+          '<div class="composer-title">Publish Newspaper Article</div>' +
+          '<div class="field-stack">' +
+            '<input id="artHeadlineInp" class="field-input" type="text" maxlength="110" placeholder="Article Headline (e.g. Washington Announces Strategic Reserve)…">' +
+            '<select id="artTagSel" class="field-select">' +
+              '<option value="Official Statement">Official Statement</option>' +
+              '<option value="Warning">Warning</option>' +
+              '<option value="Sanctions">Sanctions</option>' +
+              '<option value="Alliance Call">Alliance Call</option>' +
+              '<option value="Propaganda">Propaganda</option>' +
+            '</select>' +
+            '<textarea id="artBodyInp" class="field-area" placeholder="Write your official press release, warning, or propaganda dispatch…"></textarea>' +
+            '<label class="check-row"><input id="artAnonChk" type="checkbox"> Publish Anonymously (hide ' + escHtml(me) + ' state seal)</label>' +
+          '</div>' +
+          '<button class="btn gold flex1" id="publishArtBtn" style="width:100%">Publish Article</button>' +
+        '</div>'
+      : '') +
+    '<div class="card-list">' +
+    (filtered.length === 0
+      ? '<div class="row-sub">No articles in this category yet.</div>'
+      : filtered.slice(0, 30).map((n) =>
+          '<div class="msg-card">' +
+            '<div class="msg-head">' +
+              '<span class="tag-pill ' + (n.category === 'war' ? 'red' : n.category === 'economy' ? 'gold' : 'blue') + '">' + escHtml(n.tag || n.category || 'WORLD') + '</span>' +
+              '<span class="msg-time">' + (n.anonymous ? 'Anonymous · ' : n.authorId ? escHtml(n.authorId) + ' · ' : '') + 'Day ' + (n.day || 1) + ' · ' + String(n.hour || 0).padStart(2, '0') + ':00</span>' +
+            '</div>' +
+            '<div class="row-title" style="margin-top:5px">' + escHtml(n.headline) + '</div>' +
+            '<div class="msg-body">' + escHtml(n.body) + '</div>' +
+          '</div>'
+        ).join('')) +
+    '</div>';
+
+  sheetBody.querySelectorAll('[data-news-f]').forEach((b) => {
+    b.addEventListener('click', () => { state.newsFilter = b.dataset.newsF; ctx.renderActiveSheet(); });
+  });
+  sheetBody.querySelector('#toggleNewsCompBtn')?.addEventListener('click', () => {
+    state.newsComposerOpen = !state.newsComposerOpen;
+    ctx.renderActiveSheet();
+  });
+  sheetBody.querySelector('#publishArtBtn')?.addEventListener('click', () => {
+    const headline = (sheetBody.querySelector('#artHeadlineInp')?.value || '').trim();
+    const body = (sheetBody.querySelector('#artBodyInp')?.value || '').trim();
+    const tag = sheetBody.querySelector('#artTagSel')?.value || 'Official Statement';
+    const anonymous = Boolean(sheetBody.querySelector('#artAnonChk')?.checked);
+    if (headline.length < 3) {
+      ctx.showToast('Enter a headline (at least 3 characters)', true);
+      return;
+    }
+    const category = tag === 'Sanctions' ? 'economy' : tag === 'Warning' ? 'war' : 'diplomacy';
+    engine.publishArticle({
+      category,
+      tag,
+      authorId: me,
+      anonymous,
+      severity: 'high',
+      headline,
+      body: body || headline,
+      nationsInvolved: anonymous ? [] : [me],
+    });
+    state.newsComposerOpen = false;
+    state.newsFilter = 'all';
+    ctx.showToast('Article published to World Newspaper');
+    ctx.refreshAll();
+    ctx.saveGame();
   });
 }
 
 export function renderWarRoomSheet(ctx) {
-  const { engine, state, overlay, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
-  const wars = overlay.activeWars || [];
-  const escs = engine.getEscalations() || [];
-
-  sheetTitle.textContent = 'War Room';
-  sheetSub.textContent = plural(wars.length, 'Active War') + ' · Global Tension ' + Math.round(engine.state.globalTension || 45) + '%';
-  sheetBackBtn.classList.add('hidden');
-
-  const warsHtml = wars.length
-    ? wars.map((w) => {
-        const aId = w.aggressor || w.aggressorId;
-        const dId = w.defender || w.defenderId;
-        const aName = engine.state.nations[aId]?.name || aId;
-        const dName = engine.state.nations[dId]?.name || dId;
-        const involvesYou = aId === state.playerNationId || dId === state.playerNationId;
-        const opp = aId === state.playerNationId ? dId : aId;
-        return '<div class="msg-card">' +
-          '<div class="msg-head"><span class="row-title">' + escHtml(aName) + ' vs ' + escHtml(dName) + '</span><span class="tag-pill red">Active</span></div>' +
-          '<div class="row-sub">Started Day ' + (w.startedDay || 1) + '</div>' +
-          '<div class="btn-row">' +
-            '<button class="btn flex1" data-jump-nation="' + escHtml(dId) + '">Jump to Theater</button>' +
-            (involvesYou ? '<button class="btn ally" data-war-peace="' + escHtml(opp) + '">Propose Peace</button>' : '') +
-          '</div>' +
-        '</div>';
-      }).join('')
-    : '<div class="row-sub">No active wars right now.</div>';
-
-  const escHtmlList = escs.map((e) => {
-    const status = e.triggered ? 'ACTIVE' : (engine.state.globalTension >= (e.tensionThreshold || 60) ? 'HEIGHTENED' : 'DORMANT');
-    const cls = status === 'ACTIVE' ? 'red' : status === 'HEIGHTENED' ? 'gold' : '';
-    return '<div class="row-card">' +
-      '<div class="row-main"><div class="row-title">' + escHtml(e.name || e.id) + '</div>' +
-      '<div class="row-sub">' + escHtml(e.description || ('Flashpoint · Day ' + (e.minDay || 1) + '+')) + '</div></div>' +
-      '<span class="tag-pill ' + cls + '">' + status + '</span>' +
-    '</div>';
-  }).join('');
-
-  sheetBody.innerHTML =
-    '<div class="sec-title">Active Conflicts</div>' + warsHtml +
-    '<div class="sec-title">WW3 Escalation Flashpoints (5)</div>' + escHtmlList;
-
-  sheetBody.querySelectorAll('[data-jump-nation]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const cap = Object.values(engine.state.cities).find((c) => c.nationId === b.dataset.jumpNation && c.isCapital);
-      if (cap) { ctx.focusWorld(cap.x, cap.y, 3.6); ctx.closeSheet(); }
-    });
-  });
-  sheetBody.querySelectorAll('[data-war-peace]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const res = engine.proposePeace(state.playerNationId, b.dataset.warPeace);
-      ctx.showToast(res.ok ? 'Peace offer sent to ' + b.dataset.warPeace : (res.error || 'Failed'), !res.ok);
-      ctx.refreshAll(); ctx.saveGame();
-    });
-  });
+  ctx.state.diploSubTab = 'warroom';
+  return renderDiploSheet(ctx);
 }
 
+// =========================================================================
+// MAP LAYERS, NATION SWITCH & RESTART MATCH (INLINE STEEL CONFIRM)
+// =========================================================================
 export function renderMapSettingsSheet(ctx) {
   const { engine, state, leaderRoster, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
-  sheetTitle.textContent = 'Map & Command';
-  sheetSub.textContent = '4x Speed · Autosave Active';
+  sheetTitle.textContent = 'Command Menu & Map';
+  sheetSub.textContent = 'Map Overlays · Active Nation · Match Controls';
   sheetBackBtn.classList.add('hidden');
 
   sheetBody.innerHTML =
-    '<div class="sec-title">Map Display</div>' +
+    '<div class="sec-title">Map Overlay Mode</div>' +
     '<div class="btn-row">' +
-      '<button class="btn flex1' + (state.view === 'political' ? ' primary' : '') + '" id="viewPolBtn">Political</button>' +
-      '<button class="btn flex1' + (state.view === 'tactical' ? ' primary' : '') + '" id="viewTacBtn">Tactical</button>' +
+      '<button class="btn flex1' + (state.view === 'political' ? ' gold' : '') + '" id="viewPolBtn">Political</button>' +
+      '<button class="btn flex1' + (state.view === 'tactical' ? ' gold' : '') + '" id="viewTacBtn">Tactical</button>' +
+      '<button class="btn flex1' + (state.view === 'terrain' ? ' gold' : '') + '" id="viewTerBtn">Terrain</button>' +
     '</div>' +
+    '<div class="sec-title">Map Layers</div>' +
     '<div class="btn-row">' +
       '<button class="btn flex1' + (state.layers.routes ? ' primary' : '') + '" id="togRoutesBtn">Roads &amp; Sea Lanes</button>' +
       '<button class="btn flex1' + (state.layers.cities ? ' primary' : '') + '" id="togCitiesBtn">Cities</button>' +
@@ -1243,12 +1620,23 @@ export function renderMapSettingsSheet(ctx) {
     '</div>' +
     '<div class="sec-title">Match Controls</div>' +
     '<div class="btn-row">' +
-      '<button class="btn flex1" id="resetCamBtn">Reset World View</button>' +
-      '<button class="btn danger flex1" id="newMatchBtn">New Match</button>' +
-    '</div>';
+      '<button class="btn flex1" id="resetCamBtn">Center Theater</button>' +
+      '<button class="btn danger flex1" id="newMatchBtn">Restart Match (Day 1)</button>' +
+    '</div>' +
+    (state.confirmResetOpen
+      ? '<div class="confirm-box">' +
+          '<div class="row-title" style="color:#ffb3b3">Restart Match from Day 1 · 00:00 (Paused)?</div>' +
+          '<div class="row-sub">Clears current save progress and resets all armies, builds, and diplomacy to Day 1 · 00:00.</div>' +
+          '<div class="btn-row">' +
+            '<button class="btn danger flex1" id="confirmResetYes">Confirm Restart</button>' +
+            '<button class="btn flex1" id="confirmResetNo">Cancel</button>' +
+          '</div>' +
+        '</div>'
+      : '');
 
   sheetBody.querySelector('#viewPolBtn')?.addEventListener('click', () => { ctx.setView('political'); ctx.renderActiveSheet(); });
   sheetBody.querySelector('#viewTacBtn')?.addEventListener('click', () => { ctx.setView('tactical'); ctx.renderActiveSheet(); });
+  sheetBody.querySelector('#viewTerBtn')?.addEventListener('click', () => { ctx.setView('terrain'); ctx.renderActiveSheet(); });
   sheetBody.querySelector('#togRoutesBtn')?.addEventListener('click', () => { state.layers.routes = !state.layers.routes; ctx.syncFabs(); ctx.drawRoutes(true); ctx.renderActiveSheet(); });
   sheetBody.querySelector('#togCitiesBtn')?.addEventListener('click', () => { state.layers.cities = !state.layers.cities; ctx.updateScaledElements(); ctx.renderActiveSheet(); });
   sheetBody.querySelectorAll('[data-sw-nation]').forEach((b) => {
@@ -1261,5 +1649,13 @@ export function renderMapSettingsSheet(ctx) {
     });
   });
   sheetBody.querySelector('#resetCamBtn')?.addEventListener('click', () => { ctx.resetView(); ctx.closeSheet(); });
-  sheetBody.querySelector('#newMatchBtn')?.addEventListener('click', () => { ctx.resetMatch(); });
+  sheetBody.querySelector('#newMatchBtn')?.addEventListener('click', () => {
+    state.confirmResetOpen = !state.confirmResetOpen;
+    ctx.renderActiveSheet();
+  });
+  sheetBody.querySelector('#confirmResetYes')?.addEventListener('click', () => { ctx.resetMatch(); });
+  sheetBody.querySelector('#confirmResetNo')?.addEventListener('click', () => {
+    state.confirmResetOpen = false;
+    ctx.renderActiveSheet();
+  });
 }

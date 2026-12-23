@@ -1074,3 +1074,61 @@ test('P3: locked stealth_fighter metadata exposed for Mobilization preview on Da
   assert.equal(info.meta.cardTitle, 'F-22 Raptor');
   assert.equal(e.getUnitDisplayMeta('motorized_infantry', 'USA').cardTitle, 'Motorized Inf.');
 });
+
+
+test('P4: paused Day 1 00:00 startup clock, createCoalition, setRightOfWay & player article composer', () => {
+  const engine = new OperationColdWarEngine(mapData, { playerNationId: 'USA', seed: 2026, clock: { paused: true } });
+  const snap = engine.clock.getSnapshot();
+  assert.equal(snap.day, 1);
+  assert.equal(snap.hour, 0);
+  assert.equal(snap.paused, true);
+
+  // Player starts in NATO -> creating a coalition requires leaving first
+  const failCreate = engine.createCoalition('USA', { name: 'Atlantic Shield', shortName: 'ATLS' });
+  assert.equal(failCreate.ok, false);
+
+  const left = engine.leaveCoalition('USA');
+  assert.equal(left.ok, true);
+
+  const created = engine.createCoalition('USA', {
+    name: 'Atlantic Shield',
+    shortName: 'ATLS',
+    description: 'Joint maritime and air defense pact.',
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.coalition.leaderId, 'USA');
+  assert.equal(engine.state.nations.USA.coalitionId, created.coalition.id);
+
+  // Right of Way toggles allied status cleanly
+  const rowOn = engine.setRightOfWay('USA', 'BRA', true);
+  assert.equal(rowOn.ok, true);
+  assert.equal(rowOn.status, 'right_of_way');
+  const rowOff = engine.setRightOfWay('USA', 'BRA', false);
+  assert.equal(rowOff.ok, true);
+  assert.equal(rowOff.status, 'peace');
+
+  // Player-authored newspaper article preserves tag, authorId, and anonymous flag
+  const art = engine.publishArticle({
+    category: 'diplomacy',
+    tag: 'Warning',
+    authorId: 'USA',
+    anonymous: false,
+    headline: 'Washington Issues Red Line on Chokepoints',
+    body: 'Freedom of navigation will be defended.',
+    nationsInvolved: ['USA'],
+  });
+  assert.equal(art.tag, 'Warning');
+  assert.equal(art.authorId, 'USA');
+  assert.equal(art.anonymous, false);
+
+  const anonArt = engine.publishArticle({
+    category: 'diplomacy',
+    tag: 'Propaganda',
+    authorId: 'USA',
+    anonymous: true,
+    headline: 'Unverified Intelligence Leak',
+    body: 'Anonymous dispatch.',
+  });
+  assert.equal(anonArt.authorId, null);
+  assert.equal(anonArt.anonymous, true);
+});
