@@ -1,44 +1,38 @@
-// Operation Cold War — Integrated PixiJS 8 Strategy Game (iPhone-First)
+// Operation Cold War — Sleek iPhone-First PixiJS 8 Grand-Strategy Game
 import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Assets, TilingSprite, Matrix }
   from './vendor/pixi.min.mjs';
 import {
   createEngine,
-  RESEARCH_TREE,
-  UNIT_CATALOG,
-  BUILDING_SPECS,
-  RESOURCE_TYPES,
-  MILITARY_HIGHWAY_SPEED_MULTIPLIER,
-  CITY_ANNEXATION_HOURS,
   areAtWar,
   areAllies,
 } from './engine/index.js';
+import { SVG, unitIconKey, createMapIconTextures } from './ui_icons.js';
+import {
+  RES_META,
+  fmtNum,
+  renderResourceDropdown,
+  renderInspectorSheet,
+  renderForcesSheet,
+  renderResearchSheet,
+  renderCoalitionSheet,
+  renderCommsSheet,
+  renderWarRoomSheet,
+  renderMapSettingsSheet,
+} from './ui_sheets.js';
 
-const SAVE_KEY = 'ocw.save.v1';
+const SAVE_KEY = 'ocw.save.v2';
 
 const LEADER_ROSTER = {
-  USA: { commander: 'Rylan', role: 'Human Commander', badge: 'YOU' },
-  RUS: { commander: 'Grok Bot', role: 'AI Great Power', badge: 'BOT' },
-  CHN: { commander: 'Cold War Engine', role: 'AI Great Power', badge: 'ENG' },
-  IND: { commander: 'Cold War QA', role: 'AI Great Power', badge: 'QA' },
+  USA: { leader: 'Rylan', role: 'Human Commander', badge: 'YOU' },
+  RUS: { leader: 'Grok Bot', role: 'AI Great Power', badge: 'BOT' },
+  CHN: { leader: 'Cold War Engine', role: 'AI Great Power', badge: 'ENG' },
+  IND: { leader: 'Cold War QA', role: 'AI Great Power', badge: 'QA' },
 };
 
-const RES_META = [
-  { key: 'money', ico: '💰', abbr: '$' },
-  { key: 'manpower', ico: '👥', abbr: 'MP' },
-  { key: 'supplies', ico: '📦', abbr: 'SUP' },
-  { key: 'components', ico: '⚙', abbr: 'CMP' },
-  { key: 'fuel', ico: '⛽', abbr: 'FUL' },
-  { key: 'electronics', ico: '⚡', abbr: 'ELC' },
-  { key: 'rareMaterials', ico: '💎', abbr: 'RAR' },
-];
-
-const DOMAIN_ICO = { land: '🪖', air: '✈', naval: '⚓', missile: '🚀' };
-const CAT_LABELS = { infantry: 'Infantry', armor: 'Armor', support: 'Support', air: 'Air', naval: 'Naval', missiles: 'Missiles' };
-
 const TACTICAL = {
-  you:   { fill: '#1f8fff', city: '#073a80', label: 'Yours' },
-  ally:  { fill: '#2f7fe0', city: '#0f3566', label: 'Ally' },
-  enemy: { fill: '#e0342f', city: '#6e100e', label: 'Enemy' },
+  you:   { fill: '#2288f5', city: '#093d85', label: 'Yours' },
+  ally:  { fill: '#1eb89c', city: '#0b4f45', label: 'Ally' },
+  enemy: { fill: '#e03b49', city: '#6e1018', label: 'Enemy' },
 };
 
 const state = {
@@ -46,12 +40,16 @@ const state = {
   layers: { satellite: true, provinces: true, cities: true, labels: true, routes: true },
   highways: new Set(),
   selected: null,
+  selectedUnitId: null,
+  combatPreview: null,
   activeTab: null,
+  forcesFilter: 'all',
   researchCat: 'infantry',
-  unSubTab: 'news',
+  commsSubTab: 'news',
+  commsRecipient: null,
   playerNationId: 'USA',
   orderMode: null,
-  unreadNews: 0,
+  unreadNews: 3,
 };
 
 function makeCanvas(size) {
@@ -171,25 +169,6 @@ function shade(h, f) {
   if (f <= 1) { r *= f; g *= f; b *= f; } else { const k = f - 1; r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k; }
   return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
 }
-function fmtNum(v) {
-  if (v === undefined || v === null || Number.isNaN(v)) return '0';
-  const a = Math.abs(v);
-  if (a >= 1e6) return (v / 1e6).toFixed(1) + 'M';
-  if (a >= 1e3) return (v / 1e3).toFixed(1) + 'k';
-  return Math.round(v).toLocaleString();
-}
-function escHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-}
-function fmtCost(cost) {
-  if (!cost) return 'Free';
-  return Object.entries(cost).map(([k, v]) => {
-    const m = RES_META.find((r) => r.key === k);
-    return (m ? m.ico : '') + fmtNum(v);
-  }).join(' ');
-}
-
-// ---------------- 4-Leader WW3 Launch Council Day-1 Startup ----------------
 function applyLaunchCouncilStartup(engine) {
   try { engine.triggerEscalation('israel_me'); } catch (_) {}
 
@@ -271,6 +250,16 @@ function applyLaunchCouncilStartup(engine) {
   if (indProvs.length) engine.buildMilitaryHighway('IND', indProvs[0].id);
   engine.startResearch('IND', 'sup_artillery');
 
+  // Allied NATO patrol movement so Shared Allied Vision & live allied movement lines are immediately visible
+  const natoAllies = ['GBR', 'FRA', 'POL', 'DEU'];
+  for (const allyId of natoAllies) {
+    const allyUnits = units.filter((u) => u.ownerId === allyId && u.domain === 'land');
+    const allyProvs = Object.values(provs).filter((p) => p.ownerId === allyId);
+    if (allyUnits.length && allyProvs.length >= 2) {
+      const targetP = allyProvs.find((p) => p.id !== allyUnits[0].locationId);
+      if (targetP) engine.moveUnit(allyUnits[0].id, targetP.id);
+    }
+  }
   // Tick 4 in-game hours (1 real hour at 4x) so match is underway on Day 1
   engine.stepGameHours(4);
 }
@@ -390,6 +379,9 @@ async function main() {
   const cityLayer = new Container();
   const gSelCountry = new Graphics();
   const warPulseLayer = new Container();
+  const movePathLayer = new Container();
+  const gMovePaths = new Graphics();
+  movePathLayer.addChild(gMovePaths);
   const unitLayer = new Container();
   const seaLabelLayer = new Container();
   const selLabelLayer = new Container();
@@ -398,7 +390,7 @@ async function main() {
     gBackdrop, satSprite, gFallbackLand, deepTex, shallowTex, gShallowTint, gZoneLines,
     landPatternLayer, gPolitical, gLakes, gProvBorders, gCountryBorders, gCoast, laneLayer,
     urbanLayer, roadLayer, highwayLayer, gHighlight, cityLayer, gSelCountry,
-    warPulseLayer, unitLayer, seaLabelLayer, selLabelLayer
+    warPulseLayer, movePathLayer, unitLayer, seaLabelLayer, selLabelLayer
   );
 
   function tracePolys(g, polys) {
@@ -562,25 +554,103 @@ async function main() {
   drawPolitical();
   buildUrbanOnce();
 
+    // Crisp vector icon texture cache (rendered once at 2x for 60fps mobile zoom)
+  const ICONS = createMapIconTextures(Texture);
+
+  // ---------- City Markers with Zoom-Tiered Infrastructure Icons ----------
   const cityMarkers = [];
-  for (const c of cities) {
-    const g = new Graphics();
-    if (c.cap) {
-      g.star(0, 0, 5, 5.0, 2.3).fill({ color: 0xffd45a }).stroke({ color: 0x1a1206, width: 1, pixelLine: true });
-    } else {
-      g.circle(0, 0, 2.5).fill({ color: 0xf4f7fa }).stroke({ color: 0x0b1420, width: 1, pixelLine: true });
+  function rebuildCityMarkers() {
+    cityLayer.removeChildren().forEach((ch) => ch.destroy({ children: true }));
+    cityMarkers.length = 0;
+
+    const engCitiesByProv = new Map();
+    for (const ec of overlay.cities || []) {
+      engCitiesByProv.set(ec.provinceId, ec);
     }
-    g.position.set(c.x, c.y);
-    cityLayer.addChild(g);
-    cityMarkers.push({ g, c });
+
+    for (const ec of overlay.cities || []) {
+      const ctn = new Container();
+      ctn.position.set(ec.x, ec.y);
+
+      const dot = new Graphics();
+      if (ec.isCapital) {
+        dot.star(0, 0, 5, 5.4, 2.5).fill({ color: 0xffd65c }).stroke({ color: 0x1a1206, width: 1.1, pixelLine: true });
+      } else {
+        dot.circle(0, 0, 2.7).fill({ color: 0xf4f8ff }).stroke({ color: 0x0b1524, width: 1.1, pixelLine: true });
+      }
+      ctn.addChild(dot);
+
+      // Mid-zoom mini airbase / port badge
+      const midBadge = new Container();
+      const abLvl = ec.buildings?.airbase || ec.airbaseLevel || 0;
+      if (abLvl >= 1) {
+        const abSp = new Sprite(ICONS.airbase);
+        abSp.anchor.set(0.5);
+        abSp.scale.set(0.32);
+        abSp.tint = abLvl >= 2 ? 0xffd45a : 0xa5d8ff;
+        abSp.position.set(8, -6);
+        midBadge.addChild(abSp);
+      }
+      midBadge.visible = false;
+      ctn.addChild(midBadge);
+
+      // Close-zoom infrastructure icon row directly under city dot (no overlapping text)
+      const infraRow = new Container();
+      const infraIcons = [];
+      if (abLvl >= 1) infraIcons.push({ tex: ICONS.airbase, tint: abLvl >= 2 ? 0xffd45a : 0x9cd3ff });
+      if ((ec.buildings?.navalBase || 0) >= 1) infraIcons.push({ tex: ICONS.port, tint: 0x7cd8ff });
+      if ((ec.buildings?.armsIndustry || 0) >= 1) infraIcons.push({ tex: ICONS.industry, tint: 0xd0e2f5 });
+      if ((ec.buildings?.bunkers || 0) >= 1) infraIcons.push({ tex: ICONS.bunker, tint: 0xf5b971 });
+
+      if (infraIcons.length) {
+        const rowBg = new Graphics();
+        const rw = infraIcons.length * 10 + 4;
+        rowBg.roundRect(-rw / 2, 5, rw, 10, 4).fill({ color: 0x0a1422, alpha: 0.85 }).stroke({ color: 0x6ea6dc, width: 0.7, alpha: 0.5 });
+        infraRow.addChild(rowBg);
+        infraIcons.forEach((item, i) => {
+          const sp = new Sprite(item.tex);
+          sp.anchor.set(0.5);
+          sp.scale.set(0.28);
+          sp.tint = item.tint;
+          sp.position.set(-rw / 2 + 7 + i * 10, 10);
+          infraRow.addChild(sp);
+        });
+      }
+      infraRow.visible = false;
+      ctn.addChild(infraRow);
+
+      cityLayer.addChild(ctn);
+      cityMarkers.push({ g: ctn, c: ec, midBadge, infraRow });
+    }
   }
 
+  // ---------- Shared Allied Vision & 3-Tier Zoom-LOD Unit Stack System ----------
   const unitBadges = [];
   const warPulses = [];
-  const unitTextStyle = new TextStyle({
+  const stackCountStyle = new TextStyle({
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-    fontSize: 18, fontWeight: '800', fill: '#ffffff',
+    fontSize: 20, fontWeight: '800', fill: '#ffffff',
   });
+
+  function isFriendlyOrAlly(nationId) {
+    if (nationId === state.playerNationId) return true;
+    const rel = engine.getRelation(state.playerNationId, nationId);
+    return rel === 'coalition' || rel === 'right_of_way';
+  }
+
+  function buildVisionSources() {
+    const pts = [];
+    for (const u of overlay.units || []) {
+      if (u.hp > 0 && isFriendlyOrAlly(u.ownerId)) {
+        const p = provById[u.locationId] || zoneById[u.locationId];
+        pts.push({ x: p ? p.x : u.x, y: p ? p.y : u.y });
+      }
+    }
+    for (const c of overlay.cities || []) {
+      if (isFriendlyOrAlly(c.nationId)) pts.push({ x: c.x, y: c.y });
+    }
+    return pts;
+  }
 
   function rebuildUnitAndWarLayers() {
     unitLayer.removeChildren().forEach((ch) => ch.destroy({ children: true }));
@@ -588,6 +658,7 @@ async function main() {
     warPulseLayer.removeChildren().forEach((ch) => ch.destroy());
     warPulses.length = 0;
 
+    const visionPts = buildVisionSources();
     const groups = new Map();
     for (const u of overlay.units || []) {
       if (u.hp <= 0) continue;
@@ -615,24 +686,99 @@ async function main() {
     for (const [locId, list] of stacksByLoc.entries()) {
       list.forEach((grp, idx) => {
         const st = stanceOf(grp.ownerId);
-        const bgCol = st === 'you' ? 0x1a75e8 : st === 'ally' ? 0x189e77 : st === 'enemy' ? 0xd9303e : 0x3b4a5e;
-        const borderCol = st === 'you' ? 0x9cd3ff : st === 'ally' ? 0x8ef5d4 : st === 'enemy' ? 0xffa6ae : 0xc0cfe0;
-        const dom = grp.units[0]?.domain || 'land';
-        const ico = DOMAIN_ICO[dom] || '🪖';
+        const friendly = isFriendlyOrAlly(grp.ownerId);
+        const inCombat = list.length > 1 || grp.units.some((u) => u.status === 'combat');
+        let inVision = friendly || inCombat;
+        if (!inVision) {
+          for (const vp of visionPts) {
+            if (Math.hypot(vp.x - grp.x, vp.y - grp.y) <= 105) { inVision = true; break; }
+          }
+        }
+
+        const accentCol = st === 'you' ? 0x2c92ff : st === 'ally' ? 0x22c9a9 : st === 'enemy' ? 0xf04856 : 0x5c728a;
+        const fillCol = st === 'you' ? 0x0f2a4c : st === 'ally' ? 0x0c3430 : st === 'enemy' ? 0x45121a : 0x182332;
+        const totalUnits = grp.units.reduce((s, u) => s + (u.stackSize || 1), 0);
+        const totalHp = grp.units.reduce((s, u) => s + u.hp, 0);
+        const totalMaxHp = grp.units.reduce((s, u) => s + (u.maxHp || 100), 0);
+        const hpRatio = Math.max(0.08, Math.min(1, totalHp / Math.max(1, totalMaxHp)));
+        const hpCol = hpRatio > 0.6 ? 0x38d39f : hpRatio > 0.3 ? 0xe8b84b : 0xf0525e;
+
+        const primaryKey = unitIconKey(grp.units[0]);
+        const uniqueKeys = [...new Set(grp.units.map(unitIconKey))];
+        const isMoving = grp.units.some((u) => u.status === 'moving' || u.status === 'airlift' || (u.path && u.path.length > 0));
 
         const c = new Container();
-        const ox = list.length > 1 ? (idx === 0 ? -9 : 9) : 0;
-        const oy = -8;
+        const ox = list.length > 1 ? (idx === 0 ? -10 : 10) : 0;
+        const oy = -7;
         c.position.set(grp.x + ox, grp.y + oy);
 
-        const bg = new Graphics();
-        bg.roundRect(-15, -9, 30, 18, 6).fill({ color: bgCol, alpha: 0.92 }).stroke({ color: borderCol, width: 1.5 });
-        const lbl = new Text({ text: ico + String(grp.units.length), style: unitTextStyle });
-        lbl.anchor.set(0.5);
-        lbl.scale.set(0.50);
-        c.addChild(bg, lbl);
+        // Tier 1 (Far/Strategic): crisp diamond/shield pip with count (only yours/allies/at-war enemies; neutral 1-unit hidden!)
+        const tierFar = new Container();
+        const gFar = new Graphics();
+        gFar.roundRect(-10, -8, 20, 16, 5).fill({ color: fillCol, alpha: 0.94 }).stroke({ color: accentCol, width: 1.8 });
+        const tFar = new Text({ text: String(totalUnits), style: stackCountStyle });
+        tFar.anchor.set(0.5);
+        tFar.scale.set(0.46);
+        tierFar.addChild(gFar, tFar);
+
+        // Tier 2 (Mid/Regional): CoN-style Unit Stack Shield (vector silhouette + count + micro HP bar)
+        const tierMid = new Container();
+        const gMid = new Graphics();
+        gMid.roundRect(-18, -11, 36, 22, 6).fill({ color: fillCol, alpha: 0.94 }).stroke({ color: accentCol, width: 1.6 });
+        gMid.roundRect(-16, -11, 32, 3, 2).fill({ color: accentCol, alpha: 0.95 });
+        // micro HP bar
+        gMid.roundRect(-14, 7.5, 28, 2.6, 1.3).fill({ color: 0x060d17, alpha: 0.9 });
+        gMid.roundRect(-14, 7.5, 28 * hpRatio, 2.6, 1.3).fill({ color: hpCol });
+        const spMid = new Sprite(ICONS[primaryKey] || ICONS.infantry);
+        spMid.anchor.set(0.5);
+        spMid.scale.set(0.38);
+        spMid.position.set(-6.5, -1);
+        const tMid = new Text({ text: String(totalUnits), style: stackCountStyle });
+        tMid.anchor.set(0.5);
+        tMid.scale.set(0.48);
+        tMid.position.set(8.5, -1);
+        tierMid.addChild(gMid, spMid, tMid);
+
+        // Tier 3 (Close/Tactical): Expanded Stack Card with primary + secondary type icons, HP bar, status pip
+        const tierClose = new Container();
+        const cardW = uniqueKeys.length > 1 ? 46 : 38;
+        const gClose = new Graphics();
+        gClose.roundRect(-cardW / 2, -13, cardW, 26, 7).fill({ color: fillCol, alpha: 0.96 }).stroke({ color: accentCol, width: 1.8 });
+        gClose.roundRect(-cardW / 2 + 2, -13, cardW - 4, 3.2, 2).fill({ color: accentCol });
+        gClose.roundRect(-cardW / 2 + 4, 8.5, cardW - 8, 3, 1.5).fill({ color: 0x060d17, alpha: 0.9 });
+        gClose.roundRect(-cardW / 2 + 4, 8.5, (cardW - 8) * hpRatio, 3, 1.5).fill({ color: hpCol });
+        // Status pip (top-right)
+        if (inCombat || isMoving) {
+          gClose.circle(cardW / 2 - 4, -8, 2.8).fill({ color: inCombat ? 0xff4d5e : 0x38e2c4 });
+        }
+        const spClose = new Sprite(ICONS[primaryKey] || ICONS.infantry);
+        spClose.anchor.set(0.5);
+        spClose.scale.set(0.42);
+        spClose.position.set(uniqueKeys.length > 1 ? -11 : -7, -1.5);
+        tierClose.addChild(gClose, spClose);
+        if (uniqueKeys.length > 1) {
+          const spSec = new Sprite(ICONS[uniqueKeys[1]] || ICONS.armor);
+          spSec.anchor.set(0.5);
+          spSec.scale.set(0.28);
+          spSec.alpha = 0.85;
+          spSec.position.set(2, -1.5);
+          tierClose.addChild(spSec);
+        }
+        const tClose = new Text({ text: String(totalUnits), style: stackCountStyle });
+        tClose.anchor.set(0.5);
+        tClose.scale.set(0.50);
+        tClose.position.set(cardW / 2 - 9, -1.5);
+        tierClose.addChild(tClose);
+
+        // Fogged contact pip (for out-of-vision non-allied units at far/mid zoom)
+        const tierFog = new Container();
+        const gFog = new Graphics();
+        gFog.circle(0, 0, 4.2).fill({ color: accentCol, alpha: 0.65 }).stroke({ color: 0x091320, width: 1 });
+        tierFog.addChild(gFog);
+
+        c.addChild(tierFar, tierMid, tierClose, tierFog);
         unitLayer.addChild(c);
-        unitBadges.push({ c, grp, st });
+        unitBadges.push({ c, grp, st, friendly, inVision, totalUnits, tierFar, tierMid, tierClose, tierFog });
       });
 
       if (list.length > 1) {
@@ -645,8 +791,8 @@ async function main() {
 
     const activeWarNations = new Set();
     for (const w of overlay.activeWars || []) {
-      activeWarNations.add(w.aggressorId);
-      activeWarNations.add(w.defenderId);
+      activeWarNations.add(w.aggressor || w.aggressorId);
+      activeWarNations.add(w.defender || w.defenderId);
     }
     for (const city of overlay.cities || []) {
       if (city.isCapital && activeWarNations.has(city.nationId) && ['UKR', 'IRN', 'ISR', 'LBN', 'SYR'].includes(city.nationId)) {
@@ -658,6 +804,84 @@ async function main() {
     }
   }
 
+  // ---------- Animated Live Movement & Attack Paths (Your + Allied Units, NO floating ETA pills!) ----------
+  let moveAnimPhase = 0;
+  function drawMovePaths() {
+    gMovePaths.clear();
+    const s = cam.scale;
+    const px = (w) => w / s;
+    const dashLen = px(8), gapLen = px(5);
+
+    for (const u of overlay.units || []) {
+      if (u.hp <= 0) continue;
+      if (!isFriendlyOrAlly(u.ownerId)) continue; // Shared Allied Vision: show yours + coalition allies
+
+      const isYou = u.ownerId === state.playerNationId;
+      const startNode = provById[u.locationId] || zoneById[u.locationId];
+      const sx = startNode ? startNode.x : u.x;
+      const sy = startNode ? startNode.y : u.y;
+      if (sx === undefined || sy === undefined) continue;
+
+      // Curved cyan arc for Level-2 Airlift
+      if (u.status === 'airlift' && u.airlift) {
+        const dest = Object.values(engine.state.cities).find((c) => c.id === u.airlift.toCityId) || provById[u.airlift.destinationProvinceId];
+        if (!dest) continue;
+        const mx = (sx + dest.x) / 2;
+        const my = (sy + dest.y) / 2 - Math.min(80, Math.hypot(dest.x - sx, dest.y - sy) * 0.25);
+        gMovePaths.moveTo(sx, sy).quadraticCurveTo(mx, my, dest.x, dest.y);
+        gMovePaths.stroke({ color: 0x5eeeff, width: px(2.2), alpha: 0.9, cap: 'round' });
+        gMovePaths.circle(dest.x, dest.y, px(3.5)).fill({ color: 0x5eeeff, alpha: 0.95 });
+        continue;
+      }
+
+      if (!u.path || u.path.length === 0) continue;
+      const pts = [[sx, sy]];
+      let touchesSea = u.domain === 'naval' || u.embarked;
+      for (const nid of u.path) {
+        const node = provById[nid] || zoneById[nid];
+        if (!node) continue;
+        if (zoneById[nid]) touchesSea = true;
+        pts.push([node.x, node.y]);
+      }
+      if (pts.length < 2) continue;
+
+      const lastId = u.path[u.path.length - 1];
+      const lastProv = engine.state.provinces[lastId];
+      const isAttack = Boolean(lastProv && lastProv.ownerId !== u.ownerId && !isFriendlyOrAlly(lastProv.ownerId));
+
+      const lineCol = isAttack ? 0xff4d5e : touchesSea ? 0x7cd8ff : isYou ? 0x2de2c4 : 0x38b6ff;
+      if (touchesSea) {
+        for (const seg of dashPts(pts, dashLen, gapLen)) tracePts(gMovePaths, seg);
+      } else {
+        tracePts(gMovePaths, pts);
+      }
+      gMovePaths.stroke({ color: 0x050e1a, width: px(4.2), alpha: 0.65, cap: 'round', join: 'round' });
+      if (touchesSea) {
+        for (const seg of dashPts(pts, dashLen, gapLen)) tracePts(gMovePaths, seg);
+      } else {
+        tracePts(gMovePaths, pts);
+      }
+      gMovePaths.stroke({ color: lineCol, width: px(2.2), alpha: 0.94, cap: 'round', join: 'round' });
+
+      // Crisp arrowhead at destination
+      const [x0, y0] = pts[pts.length - 2];
+      const [x1, y1] = pts[pts.length - 1];
+      const ang = Math.atan2(y1 - y0, x1 - x0);
+      const ah = px(7.5);
+      gMovePaths
+        .moveTo(x1, y1)
+        .lineTo(x1 - Math.cos(ang - 0.5) * ah, y1 - Math.sin(ang - 0.5) * ah)
+        .lineTo(x1 - Math.cos(ang + 0.5) * ah, y1 - Math.sin(ang + 0.5) * ah)
+        .closePath()
+        .fill({ color: lineCol, alpha: 0.98 });
+
+      // Animated marching pulse dot along first segment
+      const frac = (moveAnimPhase % 1);
+      const pxDot = pts[0][0] + (pts[1][0] - pts[0][0]) * frac;
+      const pyDot = pts[0][1] + (pts[1][1] - pts[0][1]) * frac;
+      gMovePaths.circle(pxDot, pyDot, px(2.6)).fill({ color: 0xffffff, alpha: 0.95 });
+    }
+  }
   const seaStyles = [0, 1, 2, 3].map((tier) => new TextStyle({
     fontFamily: 'Georgia, "Times New Roman", serif',
     fontStyle: 'italic', fontSize: 30, fontWeight: tier === 0 ? '600' : '400',
@@ -887,28 +1111,85 @@ async function main() {
     const z = s / fit;
     const isMobile = app.screen.width < 720;
 
-    const cityScale = (1 / s) * Math.max(0.5, Math.min(1.55, (isMobile ? 0.55 : 0.72) + z * 0.14));
+    // Aspect-ratio-independent world scale tiers (works identically on portrait iPhone & widescreen Desktop!)
+    // Tier 1 (Far/Strategic): s < 1.15 | Tier 2 (Mid/Regional): 1.15 <= s < 2.6 | Tier 3 (Close/Tactical): s >= 2.6
+    const isFar = s < 1.15;
+    const isMid = s >= 1.15 && s < 2.6;
+    const isClose = s >= 2.6;
+
+    // City markers with zoom-tiered badges & infrastructure icons
+    const cityScale = (1 / s) * Math.max(0.55, Math.min(1.25, (isMobile ? 0.65 : 0.72) + s * 0.12));
     for (const m of cityMarkers) {
       m.g.scale.set(cityScale);
-      m.g.visible = m.c.cap || z >= (isMobile ? 1.15 : 0.85);
+      m.g.visible = m.c.isCapital || s >= (isMobile ? 0.95 : 0.75);
+      m.midBadge.visible = isMid && (m.c.isCapital || m.c.nationId === state.playerNationId);
+      m.infraRow.visible = isClose;
     }
     cityLayer.visible = state.layers.cities;
-    urbanLayer.visible = state.layers.cities && z >= 0.85;
-    urbanLayer.alpha = Math.min(1, Math.max(0.25, (z - 0.7) * 0.8));
+    urbanLayer.visible = state.layers.cities && s >= 0.9;
+    urbanLayer.alpha = Math.min(1, Math.max(0.25, (s - 0.75) * 0.8));
 
-    const unitScale = (1 / s) * Math.max(0.65, Math.min(1.1, 0.62 + z * 0.08));
-    const neutralMinZ = isMobile ? 3.2 : 2.2;
+    // 3-Tier Zoom-LOD Unit Stack System
+    const unitScale = (1 / s) * Math.max(0.75, Math.min(1.05, (isMobile ? 0.80 : 0.78) + s * 0.04));
     for (const b of unitBadges) {
       b.c.scale.set(unitScale);
-      b.c.visible = b.st !== 'neutral' || z >= neutralMinZ;
+      const isNeutralMinor = b.st === 'neutral' && b.totalUnits <= 1;
+
+      if (isFar) {
+        // Tier 1: Strategic / Far Zoom — completely uncluttered! Hide neutral minor stacks!
+        if (b.st === 'neutral') {
+          b.c.visible = false;
+        } else if (b.friendly || b.inVision) {
+          b.c.visible = true;
+          b.tierFar.visible = true;
+          b.tierMid.visible = false;
+          b.tierClose.visible = false;
+          b.tierFog.visible = false;
+          b.c.alpha = 1;
+        } else {
+          b.c.visible = true;
+          b.tierFar.visible = false;
+          b.tierMid.visible = false;
+          b.tierClose.visible = false;
+          b.tierFog.visible = true;
+          b.c.alpha = 0.82;
+        }
+      } else if (isMid) {
+        // Tier 2: Regional / Mid Zoom — CoN-style Unit Stack Shields
+        if (isNeutralMinor && !b.inVision) {
+          b.c.visible = false;
+        } else if (b.friendly || b.inVision) {
+          b.c.visible = true;
+          b.tierFar.visible = false;
+          b.tierMid.visible = true;
+          b.tierClose.visible = false;
+          b.tierFog.visible = false;
+          b.c.alpha = b.st === 'neutral' ? 0.72 : 1;
+        } else {
+          b.c.visible = true;
+          b.tierFar.visible = false;
+          b.tierMid.visible = false;
+          b.tierClose.visible = false;
+          b.tierFog.visible = true;
+          b.c.alpha = 0.78;
+        }
+      } else {
+        // Tier 3: Tactical / Close Zoom — Expanded Stacked Unit Cards
+        b.c.visible = true;
+        b.tierFar.visible = false;
+        b.tierMid.visible = false;
+        b.tierClose.visible = b.friendly || b.inVision;
+        b.tierFog.visible = !(b.friendly || b.inVision);
+        b.c.alpha = b.st === 'neutral' ? 0.82 : 1;
+      }
     }
 
     drawRoutes();
+    drawMovePaths();
     drawSelection();
     updateSelectionLabels();
     updateSeaLabels(z);
   }
-
   function updateSeaLabels(z) {
     seaLabelLayer.visible = state.layers.labels;
     if (!state.layers.labels) return;
@@ -1053,10 +1334,10 @@ async function main() {
     applyCam();
   }
 
-  function focusWorld(wx, wy, minZ = 2.0) {
+  function focusWorld(wx, wy, targetWorldScale = 1.6, exact = false) {
     const w = app.screen.width, h = app.screen.height;
-    const targetScale = Math.max(cam.scale, fitScale() * minZ);
-    cam.scale = Math.min(maxScale, targetScale);
+    const targetScale = exact ? targetWorldScale : Math.max(cam.scale, targetWorldScale);
+    cam.scale = Math.max(minScale, Math.min(maxScale, targetScale));
     cam.x = wx - w / cam.scale / 2;
     cam.y = wy - h / cam.scale / 2;
     applyCam();
@@ -1169,698 +1450,206 @@ async function main() {
   const toastEl = $('toast');
   const orderBanner = $('orderBanner');
   const orderBannerText = $('orderBannerText');
+  const resDropdown = $('resDropdown');
+  const fabStack = $('fabStack');
 
   let toastTimer = null;
   function showToast(msg, isErr = false) {
     toastEl.textContent = msg;
-    toastEl.classList.toggle('err', isErr);
+    toastEl.classList.toggle('err', Boolean(isErr));
     toastEl.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 3200);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2800);
   }
 
-  function setOrderMode(order) {
-    state.orderMode = order;
-    if (!order) {
-      orderBanner.classList.add('hidden');
-    } else {
-      orderBannerText.textContent = order.kind === 'airlift'
-        ? 'Tap owned/allied city with L2 Airbase for ' + order.unitName
-        : 'Tap destination province/sea for ' + order.unitName;
+  function setOrderMode(mode) {
+    state.orderMode = mode;
+    if (mode) {
+      const verb = mode.kind === 'attack' ? 'Tap enemy target for Combat Preview: ' : mode.kind === 'airlift' ? 'Tap owned/allied L2 Airbase city: ' : 'Tap destination province: ';
+      orderBannerText.textContent = verb + mode.unitName;
       orderBanner.classList.remove('hidden');
       closeSheet();
+    } else {
+      orderBanner.classList.add('hidden');
     }
   }
+
   $('orderCancelBtn').addEventListener('click', () => setOrderMode(null));
 
-  function renderHUD() {
-    const snap = engine.getStateSnapshot();
-    const nv = engine.getNationView(state.playerNationId);
-    const roster = LEADER_ROSTER[state.playerNationId];
-
-    $('hudNationCode').textContent = state.playerNationId;
-    $('hudNationSub').textContent = roster ? roster.commander : (nv?.nation?.name || 'AI');
-
-    const hh = String(snap.clock.hour).padStart(2, '0');
-    $('clockDisplay').textContent = 'Day ' + snap.clock.day + ' · ' + hh + ':00 · 4x';
-    $('playPauseBtn').textContent = snap.clock.paused ? '▶' : '⏸';
-    $('hudWarCount').textContent = '⚔ ' + snap.activeWars.length;
-
-    if (nv && nv.economy) {
-      const res = nv.economy.resources || {};
-      const inc = nv.economy.hourlyIncome || {};
-      const upk = nv.economy.hourlyUpkeep || {};
-      $('resStrip').innerHTML = RES_META.map((m) => {
-        const val = res[m.key] ?? 0;
-        const dr = ((inc[m.key] || 0) - (upk[m.key] || 0)) * 24;
-        const cls = dr < 0 ? 'res-rate neg' : 'res-rate';
-        const sign = dr >= 0 ? '+' : '';
-        return '<div class="res-pill" title="' + m.key + '"><span class="res-ico">' + m.ico + '</span><span class="res-val">' + fmtNum(val) + '</span><span class="' + cls + '">' + sign + fmtNum(dr) + '/d</span></div>';
-      }).join('');
-    }
-
-    const unBadge = $('unBadge');
-    const peaceCount = engine.getPeaceOffers(state.playerNationId).filter((o) => o.toId === state.playerNationId).length;
-    const totalBadge = state.unreadNews + peaceCount;
-    unBadge.textContent = totalBadge > 99 ? '99+' : String(totalBadge);
-    unBadge.classList.toggle('hidden', totalBadge === 0);
+  function syncFabs() {
+    $('fabViewBtn').classList.toggle('active', state.view === 'tactical');
+    $('fabRoutesBtn').classList.toggle('active', state.layers.routes);
+    fabStack.classList.toggle('shifted', !sheetEl.classList.contains('collapsed'));
   }
 
   function openSheet(tab) {
     state.activeTab = tab;
+    if (tab === 'un') state.unreadNews = 0;
+    resDropdown.classList.add('hidden');
     sheetEl.classList.remove('collapsed');
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-    if (tab === 'un') { state.unreadNews = 0; renderHUD(); }
+    document.querySelectorAll('#bottomNav .nav-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    });
+    syncFabs();
     renderActiveSheet();
+    renderHUD();
+    setTimeout(() => updateSelectionLabels(), 40);
   }
 
   function closeSheet() {
     state.activeTab = null;
+    state.combatPreview = null;
     sheetEl.classList.add('collapsed');
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('#bottomNav .nav-btn').forEach((b) => b.classList.remove('active'));
+    syncFabs();
+    setTimeout(() => updateSelectionLabels(), 40);
   }
 
   $('sheetCloseBtn').addEventListener('click', closeSheet);
   $('sheetHandle').addEventListener('click', closeSheet);
   sheetBackBtn.addEventListener('click', () => {
-    if (state.selected && (state.selected.level === 'province' || state.selected.level === 'city')) {
+    if (!state.selected) return;
+    if (state.selected.level === 'stack') {
+      const pObj = provById[state.selected.locationId];
+      if (pObj) {
+        const ownerId = overlay.provinceOwners[pObj.id] || pObj.c;
+        showSelection({ level: 'province', country: countryById[ownerId] || countryById[pObj.c], obj: pObj });
+      } else {
+        closeSheet();
+      }
+    } else if (state.selected.level === 'province' || state.selected.level === 'city') {
       showSelection({ level: 'country', country: state.selected.country });
     }
   });
 
-  document.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const t = btn.dataset.tab;
+  document.querySelectorAll('#bottomNav .nav-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      const t = b.dataset.tab;
       if (state.activeTab === t && !sheetEl.classList.contains('collapsed')) closeSheet();
       else openSheet(t);
     });
   });
-  $('nationBtn').addEventListener('click', () => openSheet('map'));
-  $('warAlertBtn').addEventListener('click', () => { state.unSubTab = 'news'; openSheet('un'); });
 
+  $('nationBtn').addEventListener('click', () => openSheet('map'));
+  $('warAlertBtn').addEventListener('click', () => openSheet('warroom'));
   $('playPauseBtn').addEventListener('click', () => {
-    if (engine.clock.paused) engine.resume(); else engine.pause();
+    engine.clock.paused = !engine.clock.paused;
     renderHUD();
   });
   $('stepBtn').addEventListener('click', () => {
     engine.stepGameHours(6);
-    refreshAll();
-    saveGame();
-    showToast('Advanced +6 in-game hours');
+    refreshAll(); saveGame();
   });
+
+  $('resStrip').addEventListener('click', () => {
+    if (resDropdown.classList.contains('hidden')) {
+      renderResourceDropdown({ engine, state, el: resDropdown });
+      resDropdown.classList.remove('hidden');
+    } else {
+      resDropdown.classList.add('hidden');
+    }
+  });
+
+  $('fabViewBtn').addEventListener('click', () => {
+    setView(state.view === 'political' ? 'tactical' : 'political');
+    syncFabs();
+    showToast(state.view === 'tactical' ? 'Tactical view' : 'Political view');
+  });
+  $('fabRoutesBtn').addEventListener('click', () => {
+    state.layers.routes = !state.layers.routes;
+    syncFabs();
+    drawRoutes(true);
+    showToast(state.layers.routes ? 'Roads & sea lanes shown' : 'Routes hidden');
+  });
+  $('fabCenterBtn').addEventListener('click', () => {
+    const cap = Object.values(engine.state.cities).find((c) => c.nationId === state.playerNationId && c.isCapital);
+    if (cap) focusWorld(cap.x, cap.y, 3.2);
+    else resetView();
+  });
+
+  function renderHUD() {
+    const view = engine.getNationView(state.playerNationId);
+    const econ = view?.economy;
+    const clk = engine.clock.getSnapshot();
+    const roster = LEADER_ROSTER[state.playerNationId];
+
+    $('hudNationCode').textContent = state.playerNationId;
+    $('hudNationSub').textContent = roster ? roster.leader : (view?.nation?.name || state.playerNationId);
+    const dot = $('hudNationDot');
+    if (dot) dot.style.background = view?.nation?.color || '#3b9eff';
+
+    $('clockDisplay').textContent = 'D' + clk.day + ' · ' + String(clk.hour).padStart(2, '0') + ':00';
+    $('playPauseBtn').innerHTML = engine.clock.paused ? SVG.play : SVG.pause;
+
+    const warCount = (overlay.activeWars || []).length;
+    $('hudWarCount').textContent = String(warCount);
+    $('warAlertBtn').classList.toggle('pulsing', warCount > 0);
+
+    const badge = $('unBadge');
+    if (badge) {
+      badge.textContent = state.unreadNews > 9 ? '9+' : String(state.unreadNews);
+      badge.classList.toggle('hidden', state.unreadNews <= 0);
+    }
+
+    const resEl = $('resStrip');
+    if (econ && resEl) {
+      const hourly = econ.lastHourlyNet || {};
+      resEl.innerHTML = RES_META.map((r) => {
+        const val = econ.resources?.[r.key] || 0;
+        const pos = (hourly[r.key] || 0) >= 0;
+        return '<div class="res-chip">' + SVG[r.key] + '<span>' + fmtNum(val) + '</span><span class="res-dot ' + (pos ? 'pos' : 'neg') + '"></span></div>';
+      }).join('');
+    }
+  }
+
+  function bindOpenStackClicks() {
+    sheetBody.querySelectorAll('[data-open-stack]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const [locId, ownerId] = el.dataset.openStack.split('|');
+        if (el.dataset.unitId) state.selectedUnitId = el.dataset.unitId;
+        state.combatPreview = null;
+        showSelection({ level: 'stack', locationId: locId, ownerId });
+      });
+    });
+  }
+
+  function resetMatch() {
+    localStorage.removeItem(SAVE_KEY);
+    engine = createEngine(mapBundle, { playerNationId: 'USA', seed: 2026 });
+    applyLaunchCouncilStartup(engine);
+    state.playerNationId = 'USA';
+    state.selected = null;
+    state.combatPreview = null;
+    state.unreadNews = 3;
+    bindEngineEvents();
+    saveGame();
+    refreshAll();
+    resetView();
+    closeSheet();
+    showToast('New World Match launched');
+  }
+
+  function makeSheetCtx() {
+    return {
+      engine, state, overlay, countryById, provById, stanceOf,
+      leaderRoster: LEADER_ROSTER,
+      sheetTitle, sheetSub, sheetBackBtn, sheetBody,
+      showToast, setOrderMode, refreshAll, saveGame, renderActiveSheet,
+      openSheet, closeSheet, showSelection, focusWorld, resetView, setView,
+      syncFabs, drawRoutes, updateScaledElements, bindOpenStackClicks, resetMatch,
+    };
+  }
 
   function renderActiveSheet() {
     if (!state.activeTab) return;
-    sheetBackBtn.classList.add('hidden');
-    if (state.activeTab === 'inspector') renderInspectorSheet();
-    else if (state.activeTab === 'map') renderMapSheet();
-    else if (state.activeTab === 'forces') renderForcesSheet();
-    else if (state.activeTab === 'research') renderResearchSheet();
-    else if (state.activeTab === 'coalition') renderCoalitionSheet();
-    else if (state.activeTab === 'un') renderUNSheet();
-  }
-
-  function renderUnitRow(u) {
-    const spec = UNIT_CATALOG[u.type] || { name: u.type };
-    const isMine = u.ownerId === state.playerNationId;
-    const st = stanceOf(u.ownerId);
-    const locName = provById[u.locationId]?.n || zoneById[u.locationId]?.n || u.locationId;
-    return [
-      '<div class="list-item">',
-      '<div class="list-main">',
-      '<div class="list-title">' + (DOMAIN_ICO[u.domain] || '🪖') + ' ' + escHtml(spec.name) + ' <span class="badge ' + st + '">' + escHtml(u.ownerId) + '</span></div>',
-      '<div class="list-meta">HP ' + Math.round(u.hp) + '/' + Math.round(u.maxHp) + ' · ' + escHtml(locName) + ' · ' + escHtml(u.status || 'idle') + '</div>',
-      '</div><div class="list-actions">',
-      '<button class="btn-ghost" data-focus-loc="' + escHtml(u.locationId) + '" title="Center on map">🎯</button>',
-      isMine ? '<button class="btn-primary" data-move-unit="' + escHtml(u.id) + '">Move</button>' : '',
-      (isMine && spec.canAirTransport) ? '<button class="btn-gold" data-air-unit="' + escHtml(u.id) + '">✈</button>' : '',
-      '</div></div>',
-    ].join('');
-  }
-
-  function bindUnitRowActions() {
-    sheetBody.querySelectorAll('[data-focus-loc]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const loc = provById[b.dataset.focusLoc] || zoneById[b.dataset.focusLoc];
-        if (loc) focusWorld(loc.x, loc.y, 2.4);
-      });
-    });
-    sheetBody.querySelectorAll('[data-move-unit]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const u = engine.state.units[b.dataset.moveUnit];
-        if (!u) return;
-        setOrderMode({ kind: 'move', unitId: u.id, unitName: UNIT_CATALOG[u.type]?.name || u.type, fromId: u.locationId });
-      });
-    });
-    sheetBody.querySelectorAll('[data-air-unit]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const u = engine.state.units[b.dataset.airUnit];
-        if (!u) return;
-        setOrderMode({ kind: 'airlift', unitId: u.id, unitName: UNIT_CATALOG[u.type]?.name || u.type, fromId: u.locationId });
-      });
-    });
-  }
-
-  function renderInspectorSheet() {
-    const sel = state.selected;
-    if (!sel) {
-      sheetTitle.textContent = 'World Inspector';
-      sheetSub.textContent = 'Tap any country, province, city, or sea zone';
-      sheetBody.innerHTML = '<div class="card">Tap a country on the map to inspect its 2026 military, economy, and diplomacy. Tap again inside the country to drill down to a province or city.</div>';
-      return;
-    }
-
-    if (sel.level === 'sea') {
-      const z = sel.obj;
-      const unitsHere = (overlay.units || []).filter((u) => u.locationId === z.id && u.hp > 0);
-      sheetTitle.textContent = sel.name;
-      sheetSub.textContent = z.t === 'shallow_ocean' ? 'Coastal Sea Zone' : 'Deep Ocean Zone';
-      sheetBody.innerHTML =
-        '<div class="kv-grid">' +
-        '<div class="kv"><div class="kv-k">Zone ID</div><div class="kv-v">' + escHtml(z.id) + '</div></div>' +
-        '<div class="kv"><div class="kv-k">Naval Forces</div><div class="kv-v">' + unitsHere.length + ' unit(s)</div></div>' +
-        '</div>' +
-        (unitsHere.length ? '<div class="sec-title">Units in Zone</div>' + unitsHere.map((u) => renderUnitRow(u)).join('') : '');
-      bindUnitRowActions();
-      return;
-    }
-
-    const ownerId = sel.level === 'country' ? sel.country.c : (overlay.provinceOwners[sel.obj.id] || sel.obj.c);
-    const nv = engine.getNationView(ownerId);
-    const st = stanceOf(ownerId);
-    const roster = LEADER_ROSTER[ownerId];
-
-    if (sel.level === 'country') {
-      const n = nv?.nation;
-      const isMe = ownerId === state.playerNationId;
-      const atWar = !isMe && areAtWar(engine.state, state.playerNationId, ownerId);
-      sheetTitle.textContent = sel.country.n;
-      sheetSub.textContent = ownerId + (roster ? ' · ' + roster.commander + ' (' + roster.badge + ')' : '') + ' · ' + (nv?.coalition ? nv.coalition.name : 'Independent');
-
-      sheetBody.innerHTML = [
-        '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap">',
-        '<span class="badge ' + st + '">' + st.toUpperCase() + '</span>',
-        n?.tier ? '<span class="badge gold">' + escHtml(n.tier).toUpperCase() + '</span>' : '',
-        n?.chokepoint ? '<span class="badge neutral">⚓ ' + escHtml(n.chokepoint) + '</span>' : '',
-        '</div>',
-        '<div class="kv-grid">',
-        '<div class="kv"><div class="kv-k">2026 Power Index</div><div class="kv-v">' + fmtNum(n?.militaryPower || n?.powerIndex || 0) + '</div></div>',
-        '<div class="kv"><div class="kv-k">GDP ($B)</div><div class="kv-v">$' + fmtNum(n?.gdpBillions || n?.gdp || 0) + 'B</div></div>',
-        '<div class="kv"><div class="kv-k">Cities / Provs</div><div class="kv-v">' + (nv?.cities?.length || 0) + ' / ' + (nv?.provinces?.length || 0) + '</div></div>',
-        '<div class="kv"><div class="kv-k">Active Units</div><div class="kv-v">' + (nv?.units?.length || 0) + '</div></div>',
-        '</div>',
-        '<div class="card" style="margin-top:8px;font-size:12px;color:var(--muted)">Tap again inside <strong>' + escHtml(sel.country.n) + '</strong> on the map to inspect a province, build highways, mobilize units, or upgrade airbases.</div>',
-        '<div class="btn-row">',
-        (!isMe && !atWar) ? '<button class="btn-danger" id="btnDecWar">⚔ Declare War</button>' : '',
-        (!isMe && atWar) ? '<button class="btn-ally" id="btnPropPeace">🕊 Propose Peace</button>' : '',
-        !isMe ? '<button class="btn-primary" id="btnMsgNation">✉ UN Message</button>' : '',
-        !isMe ? '<button class="btn-ghost" id="btnSwitchTo">👁 Control ' + escHtml(ownerId) + '</button>' : '',
-        '</div>',
-      ].join('');
-
-      $('btnDecWar')?.addEventListener('click', () => {
-        const res = engine.declareWar(state.playerNationId, ownerId);
-        showToast(res.ok ? 'War declared on ' + sel.country.n + '!' : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-      $('btnPropPeace')?.addEventListener('click', () => {
-        const res = engine.proposePeace(state.playerNationId, ownerId);
-        showToast(res.ok ? 'Peace proposed to ' + sel.country.n : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-      $('btnMsgNation')?.addEventListener('click', () => {
-        state.unSubTab = 'diplomacy';
-        openSheet('un');
-        setTimeout(() => {
-          const sc = $('unScope'); const rec = $('unRecipient');
-          if (sc) sc.value = 'bilateral';
-          if (rec) { rec.value = ownerId; rec.classList.remove('hidden'); }
-        }, 20);
-      });
-      $('btnSwitchTo')?.addEventListener('click', () => {
-        state.playerNationId = ownerId;
-        engine.playerNationId = ownerId;
-        showToast('Now commanding ' + sel.country.n + ' (' + ownerId + ')');
-        refreshAll(); saveGame();
-      });
-      return;
-    }
-
-    const prov = sel.obj;
-    const eProv = engine.state.provinces[prov.id];
-    const isMine = ownerId === state.playerNationId;
-    const provCities = Object.values(engine.state.cities).filter((c) => c.provinceId === prov.id);
-    const city = provCities[0] || null;
-    const unitsHere = (overlay.units || []).filter((u) => u.locationId === prov.id && u.hp > 0);
-    const hasHwy = Boolean(eProv?.hasHighway);
-    const provRoads = (roadsByProv[prov.id] || []).length;
-    const provPorts = (portsByProv[prov.id] || []).length;
-
-    sheetBackBtn.classList.remove('hidden');
-    sheetBackBtn.textContent = '← ' + (countryById[ownerId]?.n || ownerId);
-    sheetTitle.textContent = city ? city.name : prov.n;
-    sheetSub.textContent = prov.n + ' · ' + (countryById[ownerId]?.n || ownerId) + ' · ' + (TERRAINS[prov.t]?.label || prov.t);
-
-    let html =
-      '<div class="kv-grid">' +
-      '<div class="kv"><div class="kv-k">Owner</div><div class="kv-v">' + escHtml(ownerId) + ' <span class="badge ' + st + '">' + st.toUpperCase() + '</span></div></div>' +
-      '<div class="kv"><div class="kv-k">Morale</div><div class="kv-v">' + Math.round(eProv?.morale ?? 75) + '%</div></div>' +
-      '<div class="kv"><div class="kv-k">Terrain</div><div class="kv-v">' + escHtml(TERRAINS[prov.t]?.label || prov.t) + '</div></div>' +
-      '<div class="kv"><div class="kv-k">Routes / Ports</div><div class="kv-v">' + provRoads + ' roads · ' + provPorts + ' ports</div></div>' +
-      '</div>';
-
-    if (isMine) {
-      html +=
-        '<div class="card" style="margin-top:8px">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center"><strong>🛣 Military Highway</strong>' +
-        '<span class="badge ' + (hasHwy ? 'gold' : 'neutral') + '">' + (hasHwy ? '+' + Math.round((MILITARY_HIGHWAY_SPEED_MULTIPLIER - 1) * 100) + '% Speed Active' : 'Not Built') + '</span></div>' +
-        '<div class="list-meta">Boosts all friendly ground movement through this province by +50%.</div>' +
-        '<button class="' + (hasHwy ? 'btn-ghost' : 'btn-gold') + ' btn-full" id="btnHighway">' +
-        (hasHwy ? 'Demolish Military Highway' : 'Build Military Highway (+50% Speed)') + '</button></div>';
-    }
-
-    if (city) {
-      const airLv = city.buildings?.airbase || 0;
-      const armyLv = city.buildings?.armyBase || 0;
-      const navLv = city.buildings?.navalBase || 0;
-      const indLv = city.buildings?.armsIndustry || 0;
-      const bnkLv = city.buildings?.bunkers || 0;
-      const queue = engine.state.productionQueues?.[city.id] || [];
-      const unlocked = new Set(engine.state.research?.[state.playerNationId]?.unlocked || []);
-
-      html +=
-        '<div class="sec-title">City Command — ' + escHtml(city.name) + (city.isCapital ? ' ★ Capital' : '') + '</div>' +
-        '<div class="card">' +
-        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">' +
-        '<span class="badge ' + (city.mobilized ? 'ally' : 'gold') + '">' + (city.mobilized ? 'Mobilized' : 'Unmobilized') + '</span>' +
-        (city.isOccupied && !city.isAnnexed ? '<span class="badge enemy">Occupied (35% output)</span>' : '') +
-        (city.annexationProgress ? '<span class="badge gold">Annexing (' + Math.round(city.annexationProgress.hoursRemaining || 0) + 'h left)</span>' : '') +
-        '</div><div class="kv-grid">' +
-        '<div class="kv"><div class="kv-k">Airbase</div><div class="kv-v">L' + airLv + '/2 ' + (airLv >= 2 ? '(Airlift)' : airLv === 1 ? '(Fly-out)' : '') + '</div></div>' +
-        '<div class="kv"><div class="kv-k">Army / Naval</div><div class="kv-v">L' + armyLv + ' / L' + navLv + '</div></div>' +
-        '<div class="kv"><div class="kv-k">Arms Ind.</div><div class="kv-v">L' + indLv + ' / 5</div></div>' +
-        '<div class="kv"><div class="kv-k">Bunkers</div><div class="kv-v">L' + bnkLv + ' / 5</div></div>' +
-        '</div>';
-
-      if (isMine) {
-        html += '<div class="btn-row">';
-        if (!city.mobilized && (!city.isOccupied || city.isAnnexed)) html += '<button class="btn-primary" id="btnMobCity">⚙ Mobilize City (24h)</button>';
-        if (city.isOccupied && !city.isAnnexed && !city.annexationProgress) html += '<button class="btn-gold" id="btnAnnexCity">🏴 Annex City (' + Math.round(CITY_ANNEXATION_HOURS / 24) + 'd)</button>';
-        if (airLv < 2) html += '<button class="btn-primary" data-upg="airbase">✈ Upgrade Airbase (L' + (airLv + 1) + ')</button>';
-        if (armyLv < 3) html += '<button class="btn-ghost" data-upg="armyBase">🪖 Army Base L' + (armyLv + 1) + '</button>';
-        if (indLv < 5) html += '<button class="btn-ghost" data-upg="armsIndustry">🏭 Arms Ind. L' + (indLv + 1) + '</button>';
-        if (bnkLv < 5) html += '<button class="btn-ghost" data-upg="bunkers">🛡 Bunkers L' + (bnkLv + 1) + '</button>';
-        html += '</div>';
-
-        if (city.mobilized && (!city.isOccupied || city.isAnnexed)) {
-          const buildable = Object.values(UNIT_CATALOG).filter((u) => u.id !== 'insurgent_militia' && (!u.requiresResearch || unlocked.has(u.requiresResearch)));
-          html +=
-            '<div class="sec-title">Mobilize Unit</div>' +
-            '<div style="display:flex;gap:6px;align-items:center">' +
-            '<select id="selUnitType" class="form-field" style="margin:0;flex:1">' +
-            buildable.map((u) => '<option value="' + escHtml(u.id) + '">' + escHtml(u.name) + ' (' + fmtCost(u.cost) + ')</option>').join('') +
-            '</select><button class="btn-primary" id="btnQueueUnit" style="min-height:44px;padding:0 14px;flex-shrink:0">Build</button></div>';
-        }
-        if (queue.length) {
-          html += '<div class="sec-title">Production Queue (' + queue.length + ')</div>' + queue.map((q) =>
-            '<div class="list-item"><div class="list-main"><div class="list-title">' + escHtml(UNIT_CATALOG[q.unitType]?.name || q.unitType) + '</div><div class="list-meta">' + Math.ceil(q.hoursRemaining) + 'h remaining</div></div></div>'
-          ).join('');
-        }
-      }
-      html += '</div>';
-    }
-
-    html += '<div class="sec-title">Stationed Units (' + unitsHere.length + ')</div>';
-    html += unitsHere.length ? unitsHere.map((u) => renderUnitRow(u)).join('') : '<div class="card" style="color:var(--muted);font-size:12px">No units stationed in this province.</div>';
-    sheetBody.innerHTML = html;
-
-    $('btnHighway')?.addEventListener('click', () => {
-      const res = hasHwy
-        ? engine.demolishMilitaryHighway(state.playerNationId, prov.id)
-        : engine.buildMilitaryHighway(state.playerNationId, prov.id);
-      showToast(res.ok ? (hasHwy ? 'Military Highway demolished' : 'Military Highway built (+50% speed)!') : (res.error || 'Failed'), !res.ok);
-      refreshAll(); saveGame();
-    });
-    $('btnMobCity')?.addEventListener('click', () => {
-      const res = engine.mobilizeCity(state.playerNationId, city.id);
-      showToast(res.ok ? 'Mobilization started in ' + city.name + ' (24h)' : (res.error || 'Failed'), !res.ok);
-      refreshAll(); saveGame();
-    });
-    $('btnAnnexCity')?.addEventListener('click', () => {
-      const res = engine.startCityAnnexation(state.playerNationId, city.id);
-      showToast(res.ok ? '10-day annexation started in ' + city.name : (res.error || 'Failed'), !res.ok);
-      refreshAll(); saveGame();
-    });
-    sheetBody.querySelectorAll('[data-upg]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = engine.upgradeBuilding(state.playerNationId, city.id, b.dataset.upg);
-        showToast(res.ok ? 'Upgraded ' + b.dataset.upg + ' in ' + city.name : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-    $('btnQueueUnit')?.addEventListener('click', () => {
-      const ut = $('selUnitType')?.value;
-      if (!ut) return;
-      const res = engine.queueUnit(state.playerNationId, city.id, ut);
-      showToast(res.ok ? 'Queued ' + (UNIT_CATALOG[ut]?.name || ut) : (res.error || 'Cannot build unit'), !res.ok);
-      refreshAll(); saveGame();
-    });
-    bindUnitRowActions();
-  }
-
-  function renderMapSheet() {
-    sheetTitle.textContent = 'Map & Command';
-    sheetSub.textContent = 'View mode, layers, 4-leader roster & match controls';
-    const allNations = Object.values(engine.state.nations).sort((a, b) => (b.militaryPower || 0) - (a.militaryPower || 0));
-
-    sheetBody.innerHTML = [
-      '<div class="sec-title">Map View</div>',
-      '<div class="seg-bar">',
-      '<button class="' + (state.view === 'political' ? 'active' : '') + '" data-set-view="political">Political</button>',
-      '<button class="' + (state.view === 'tactical' ? 'active' : '') + '" data-set-view="tactical">Tactical (Allies/Enemies)</button>',
-      '</div>',
-      '<div class="sec-title">Layers</div><div class="btn-row">',
-      ['satellite', 'provinces', 'cities', 'labels', 'routes'].map((l) =>
-        '<button class="' + (state.layers[l] ? 'btn-primary' : 'btn-ghost') + '" data-toggle-layer="' + l + '">' + (state.layers[l] ? '✓ ' : '') + l[0].toUpperCase() + l.slice(1) + '</button>'
-      ).join(''),
-      '</div>',
-      '<div class="sec-title">4-Leader Match Roster</div>',
-      Object.entries(LEADER_ROSTER).map(([code, info]) =>
-        '<div class="list-item"><div class="list-main">' +
-        '<div class="list-title">' + escHtml(countryById[code]?.n || code) + ' (' + code + ') <span class="badge ' + (code === state.playerNationId ? 'you' : 'gold') + '">' + info.badge + '</span></div>' +
-        '<div class="list-meta">' + escHtml(info.commander) + ' · ' + escHtml(info.role) + '</div></div>' +
-        '<div class="list-actions"><button class="' + (code === state.playerNationId ? 'btn-ally' : 'btn-ghost') + '" data-pick-nation="' + code + '">' + (code === state.playerNationId ? 'Active' : 'Control') + '</button></div></div>'
-      ).join(''),
-      '<div class="sec-title">Switch / Spectate Any Nation</div>',
-      '<div style="display:flex;gap:6px"><select id="selAnyNation" class="form-field" style="margin:0;flex:1">',
-      allNations.map((n) => '<option value="' + escHtml(n.id) + '"' + (n.id === state.playerNationId ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + escHtml(n.id) + ')</option>').join(''),
-      '</select><button class="btn-primary" id="btnSwitchAny" style="min-height:44px;padding:0 14px">Go</button></div>',
-      '<div class="sec-title">Match Clock &amp; Controls</div>',
-      '<div class="btn-row"><button class="btn-primary" id="btnStepDay">⏩ Advance +1 Day</button><button class="btn-ghost" id="btnResetCam">🌍 Reset Camera</button></div>',
-      '<div class="btn-row"><button class="btn-ally" id="btnSaveNow">💾 Save Match</button><button class="btn-danger" id="btnNewMatch">🔄 New Match</button></div>',
-      '<div class="sec-title">Legend</div>',
-      '<div class="card swatches">',
-      '<div class="sw"><i style="background:#1f8fff"></i>Your Territory</div>',
-      '<div class="sw"><i style="background:#2f7fe0"></i>Coalition / Ally</div>',
-      '<div class="sw"><i style="background:#e0342f"></i>At-War Enemy</div>',
-      '<div class="sw"><i style="background:#ffb627"></i>Military Highway (+50%)</div>',
-      '<div class="sw"><i style="background:#ffd45a"></i>Capital City</div>',
-      '<div class="sw"><i style="background:#9fe6ff"></i>Maritime Lane / Port</div>',
-      '</div>',
-    ].join('');
-
-    sheetBody.querySelectorAll('[data-set-view]').forEach((b) => {
-      b.addEventListener('click', () => { setView(b.dataset.setView); renderMapSheet(); });
-    });
-    sheetBody.querySelectorAll('[data-toggle-layer]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const l = b.dataset.toggleLayer;
-        state.layers[l] = !state.layers[l];
-        if (l === 'satellite') { satSprite.visible = state.layers.satellite; drawFallbackLand(); }
-        if (l === 'provinces') drawProvBorders();
-        applyCam();
-        renderMapSheet();
-      });
-    });
-    sheetBody.querySelectorAll('[data-pick-nation]').forEach((b) => {
-      b.addEventListener('click', () => {
-        state.playerNationId = b.dataset.pickNation;
-        engine.playerNationId = state.playerNationId;
-        showToast('Switched command to ' + state.playerNationId);
-        refreshAll(); saveGame();
-      });
-    });
-    $('btnSwitchAny')?.addEventListener('click', () => {
-      const code = $('selAnyNation')?.value;
-      if (!code) return;
-      state.playerNationId = code;
-      engine.playerNationId = code;
-      showToast('Switched command to ' + code);
-      refreshAll(); saveGame();
-    });
-    $('btnStepDay')?.addEventListener('click', () => {
-      engine.fastForwardDays(1);
-      refreshAll(); saveGame();
-      showToast('Advanced +1 in-game day');
-    });
-    $('btnResetCam')?.addEventListener('click', () => { resetView(); closeSheet(); });
-    $('btnSaveNow')?.addEventListener('click', () => { saveGame(); showToast('Match saved to device'); });
-    $('btnNewMatch')?.addEventListener('click', () => {
-      localStorage.removeItem(SAVE_KEY);
-      engine = createEngine(mapBundle, { playerNationId: 'USA', seed: 2026 });
-      state.playerNationId = 'USA';
-      applyLaunchCouncilStartup(engine);
-      bindEngineEvents();
-      saveGame();
-      refreshAll();
-      showToast('Fresh WW3 Launch Council match started!');
-    });
-  }
-
-  function renderForcesSheet() {
-    const nv = engine.getNationView(state.playerNationId);
-    const units = nv?.units || [];
-    const citiesList = nv?.cities || [];
-    sheetTitle.textContent = 'Forces — ' + state.playerNationId;
-    sheetSub.textContent = units.length + ' active unit(s) · ' + citiesList.length + ' cities';
-
-    let html = '<div class="sec-title">Active Units (' + units.length + ')</div>';
-    html += units.length ? units.slice(0, 60).map((u) => renderUnitRow(u)).join('') : '<div class="card" style="color:var(--muted)">No active units. Mobilize units from your cities below.</div>';
-    html += '<div class="sec-title">Your Cities (' + citiesList.length + ')</div>';
-    html += citiesList.map((c) =>
-      '<div class="list-item"><div class="list-main">' +
-      '<div class="list-title">' + (c.isCapital ? '★ ' : '') + escHtml(c.name) + '</div>' +
-      '<div class="list-meta">' + (c.mobilized ? 'Mobilized' : 'Unmobilized') + ' · Airbase L' + (c.buildings?.airbase || 0) + ' · Queue: ' + (c.productionQueue || []).length + '</div></div>' +
-      '<div class="list-actions"><button class="btn-primary" data-inspect-prov="' + escHtml(c.provinceId) + '">Manage</button></div></div>'
-    ).join('');
-
-    sheetBody.innerHTML = html;
-    bindUnitRowActions();
-    sheetBody.querySelectorAll('[data-inspect-prov]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const p = provById[b.dataset.inspectProv];
-        if (!p) return;
-        focusWorld(p.x, p.y, 2.5);
-        showSelection({ level: 'province', country: countryById[overlay.provinceOwners[p.id] || p.c], obj: p });
-      });
-    });
-  }
-
-  function renderResearchSheet() {
-    const rt = engine.getResearchTree(state.playerNationId);
-    const snap = engine.getStateSnapshot();
-    const unlocked = new Set(rt.unlocked || []);
-    const activeList = rt.active || [];
-    const activeIds = new Set(activeList.map((a) => a.techId));
-
-    sheetTitle.textContent = 'Research & Doctrine';
-    sheetSub.textContent = 'Day ' + snap.clock.day + ' · ' + unlocked.size + ' unlocked · ' + activeList.length + ' in progress';
-
-    let html = '<div class="chip-bar">' +
-      Object.entries(CAT_LABELS).map(([k, lbl]) =>
-        '<button class="' + (state.researchCat === k ? 'active' : '') + '" data-rcat="' + k + '">' + lbl + '</button>'
-      ).join('') + '</div>';
-
-    if (activeList.length) {
-      html += '<div class="sec-title">In Progress</div>' + activeList.map((a) => {
-        const tech = rt.tree[a.techId];
-        const total = tech?.hours || 12;
-        const pct = Math.min(100, Math.max(5, Math.round(((total - a.hoursRemaining) / total) * 100)));
-        return '<div class="card"><div style="display:flex;justify-content:space-between"><strong>' + escHtml(tech?.name || a.techId) + '</strong><span>' + Math.ceil(a.hoursRemaining) + 'h left</span></div><div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div></div>';
-      }).join('');
-    }
-
-    const techs = Object.values(rt.tree).filter((t) => t.category === state.researchCat);
-    html += '<div class="sec-title">' + CAT_LABELS[state.researchCat] + ' Branch</div>';
-    html += techs.map((t) => {
-      const isDone = unlocked.has(t.id);
-      const isAct = activeIds.has(t.id);
-      const prereqsOk = (t.prereqs || []).every((p) => unlocked.has(p));
-      const dayOk = snap.clock.day >= (t.minDay || 1);
-      const canStart = !isDone && !isAct && prereqsOk && dayOk;
-      return '<div class="list-item"><div class="list-main">' +
-        '<div class="list-title">' + escHtml(t.name) + ' <span class="badge ' + (isDone ? 'ally' : isAct ? 'gold' : 'neutral') + '">T' + t.tier + '</span></div>' +
-        '<div class="list-meta">Min Day ' + t.minDay + ' · ' + t.hours + 'h · ' + fmtCost(t.cost) + (t.prereqs?.length ? ' · Req: ' + t.prereqs.map((p) => rt.tree[p]?.name || p).join(', ') : '') + '</div></div>' +
-        '<div class="list-actions">' +
-        (isDone ? '<span class="badge ally">Done</span>' : isAct ? '<span class="badge gold">Active</span>' : '<button class="btn-primary" data-start-tech="' + escHtml(t.id) + '"' + (canStart ? '' : ' disabled') + '>Research</button>') +
-        '</div></div>';
-    }).join('');
-
-    sheetBody.innerHTML = html;
-    sheetBody.querySelectorAll('[data-rcat]').forEach((b) => {
-      b.addEventListener('click', () => { state.researchCat = b.dataset.rcat; renderResearchSheet(); });
-    });
-    sheetBody.querySelectorAll('[data-start-tech]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = engine.startResearch(state.playerNationId, b.dataset.startTech);
-        showToast(res.ok ? 'Research started: ' + (RESEARCH_TREE[b.dataset.startTech]?.name || b.dataset.startTech) : (res.error || 'Cannot start research'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-  }
-
-  function renderCoalitionSheet() {
-    const coals = engine.getCoalitions();
-    const myNation = engine.state.nations[state.playerNationId];
-    const myCoalId = myNation?.coalitionId || null;
-
-    sheetTitle.textContent = 'Global Coalitions';
-    sheetSub.textContent = myCoalId ? 'Member of ' + (engine.state.coalitions[myCoalId]?.name || myCoalId) : 'Non-Aligned / Independent';
-
-    let html = '';
-    for (const col of coals) {
-      const isMember = col.members.includes(state.playerNationId);
-      const isLeader = col.leaderId === state.playerNationId;
-      const reserveMoney = col.reserve?.money ?? 0;
-      const pending = col.pendingApplications || [];
-
-      html +=
-        '<div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px"><div>' +
-        '<div class="list-title">' + escHtml(col.name) + '</div>' +
-        '<div class="list-meta">Leader: <strong>' + escHtml(col.leaderId) + '</strong> · ' + col.members.length + ' members · 10% Reserve: 💰' + fmtNum(reserveMoney) + '</div>' +
-        '</div>' + (isMember ? '<span class="badge you">MEMBER</span>' : '') + '</div>' +
-        '<div class="list-meta" style="margin-top:6px">' + col.members.slice(0, 14).join(', ') + (col.members.length > 14 ? ' +' + (col.members.length - 14) + ' more' : '') + '</div>';
-
-      if (pending.length && isMember) {
-        html += '<div class="sec-title">Pending Applications (' + pending.length + ')</div>';
-        for (const appReq of pending) {
-          const appId = appReq.nationId || appReq;
-          html +=
-            '<div class="list-item"><div class="list-main">' +
-            '<div class="list-title">' + escHtml(countryById[appId]?.n || appId) + ' (' + escHtml(appId) + ')</div>' +
-            '<div class="list-meta">Leader approved: ' + (appReq.leaderApproved ? 'Yes' : 'Pending') + ' · Majority poll</div></div><div class="list-actions">' +
-            (isLeader && !appReq.leaderApproved ? '<button class="btn-ally" data-approve-app="' + escHtml(col.id) + '|' + escHtml(appId) + '">Approve</button>' : '') +
-            (appReq.leaderApproved ? '<button class="btn-primary" data-vote-app="' + escHtml(col.id) + '|' + escHtml(appId) + '|1">Vote Yes</button>' : '') +
-            '</div></div>';
-        }
-      }
-
-      html += '<div class="btn-row">';
-      if (isMember) html += '<button class="btn-danger" data-leave-coal="1">Leave Coalition (50% Refund)</button>';
-      else if (!myCoalId) html += '<button class="btn-primary" data-join-coal="' + escHtml(col.id) + '">Request Admission</button>';
-      html += '</div></div>';
-    }
-
-    sheetBody.innerHTML = html;
-    sheetBody.querySelectorAll('[data-join-coal]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = engine.applyToCoalition(state.playerNationId, b.dataset.joinCoal);
-        showToast(res.ok ? 'Coalition admission requested' : (res.error || 'Request failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-    sheetBody.querySelectorAll('[data-leave-coal]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = engine.leaveCoalition(state.playerNationId);
-        showToast(res.ok ? 'Left coalition (50% reserve refunded)' : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-    sheetBody.querySelectorAll('[data-approve-app]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const [cid, aid] = b.dataset.approveApp.split('|');
-        const res = engine.approveCoalitionApplication(cid, aid, state.playerNationId);
-        showToast(res.ok ? 'Approved ' + aid + ' for majority poll' : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-    sheetBody.querySelectorAll('[data-vote-app]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const [cid, aid, v] = b.dataset.voteApp.split('|');
-        const res = engine.castCoalitionVote(cid, aid, state.playerNationId, v === '1');
-        showToast(res.ok ? 'Vote cast for ' + aid : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-  }
-
-  function renderUNSheet() {
-    sheetTitle.textContent = 'UN & World News';
-    sheetSub.textContent = 'Live intelligence feed & diplomatic channels';
-
-    const news = engine.getNewspaper().slice().reverse();
-    const msgs = engine.getUNMessages({ viewerNationId: state.playerNationId }).slice().reverse();
-    const peaceOffers = engine.getPeaceOffers(state.playerNationId);
-    const nationsList = Object.values(engine.state.nations).sort((a, b) => a.name.localeCompare(b.name));
-
-    let html =
-      '<div class="seg-bar">' +
-      '<button class="' + (state.unSubTab === 'news' ? 'active' : '') + '" data-un-sub="news">📰 Newspaper (' + news.length + ')</button>' +
-      '<button class="' + (state.unSubTab === 'diplomacy' ? 'active' : '') + '" data-un-sub="diplomacy">🇺🇳 UN Diplomacy (' + msgs.length + ')</button>' +
-      '</div>';
-
-    if (state.unSubTab === 'news') {
-      html += news.slice(0, 40).map((a) =>
-        '<div class="news-card ' + escHtml(a.severity || '') + ' ' + escHtml(a.category || '') + '">' +
-        '<div class="news-head">' + escHtml(a.headline) + '</div>' +
-        '<div class="news-meta">Day ' + a.day + ' · ' + String(a.hour || 0).padStart(2, '0') + ':00 · ' + escHtml((a.category || 'global').toUpperCase()) + (a.nationsInvolved?.length ? ' · ' + a.nationsInvolved.join(', ') : '') + '</div>' +
-        '<div class="news-body">' + escHtml(a.body) + '</div></div>'
-      ).join('') || '<div class="card">No news bulletins yet.</div>';
-    } else {
-      if (peaceOffers.length) {
-        html += '<div class="sec-title">Pending Peace Offers</div>' + peaceOffers.map((o) =>
-          '<div class="list-item"><div class="list-main"><div class="list-title">' + escHtml(o.fromId) + ' ⇄ ' + escHtml(o.toId) + '</div><div class="list-meta">Proposed Day ' + (o.day || 1) + '</div></div>' +
-          (o.toId === state.playerNationId
-            ? '<div class="list-actions"><button class="btn-ally" data-acc-peace="' + escHtml(o.fromId) + '">Accept</button><button class="btn-danger" data-rej-peace="' + escHtml(o.fromId) + '">Reject</button></div>'
-            : '<span class="badge neutral">Sent</span>') + '</div>'
-        ).join('');
-      }
-
-      html +=
-        '<div class="sec-title">Send UN Communiqué</div>' +
-        '<div class="card">' +
-        '<select id="unScope" class="form-field">' +
-        '<option value="public">Public UN Statement (All Nations)</option>' +
-        '<option value="coalition">Coalition Channel (Allies Only)</option>' +
-        '<option value="bilateral">Private Bilateral Message</option>' +
-        '</select>' +
-        '<select id="unRecipient" class="form-field hidden">' +
-        nationsList.map((n) => '<option value="' + escHtml(n.id) + '">' + escHtml(n.name) + ' (' + escHtml(n.id) + ')</option>').join('') +
-        '</select>' +
-        '<input id="unSubject" class="form-field" placeholder="Headline / Subject" />' +
-        '<textarea id="unBody" class="form-field" placeholder="Write diplomatic statement or private message…"></textarea>' +
-        '<button id="btnSendUN" class="btn-primary btn-full">Send Communiqué</button></div>' +
-        '<div class="sec-title">Diplomatic Feed</div>' +
-        (msgs.slice(0, 35).map((m) =>
-          '<div class="news-card diplomacy"><div class="news-head">' + escHtml(m.subject) + '</div>' +
-          '<div class="news-meta">' + escHtml(m.senderId) + ' · ' + escHtml(m.scope.toUpperCase()) + (m.recipientId ? ' → ' + escHtml(m.recipientId) : '') + ' · Day ' + m.day + ' ' + String(m.hour || 0).padStart(2, '0') + ':00</div>' +
-          '<div class="news-body">' + escHtml(m.body) + '</div></div>'
-        ).join('') || '<div class="card">No UN messages yet.</div>');
-    }
-
-    sheetBody.innerHTML = html;
-    sheetBody.querySelectorAll('[data-un-sub]').forEach((b) => {
-      b.addEventListener('click', () => { state.unSubTab = b.dataset.unSub; renderUNSheet(); });
-    });
-    const sc = $('unScope');
-    if (sc) sc.addEventListener('change', () => $('unRecipient')?.classList.toggle('hidden', sc.value !== 'bilateral'));
-    $('btnSendUN')?.addEventListener('click', () => {
-      const scope = $('unScope')?.value || 'public';
-      const recipientId = scope === 'bilateral' ? $('unRecipient')?.value : null;
-      const subject = ($('unSubject')?.value || '').trim() || 'Diplomatic Statement';
-      const body = ($('unBody')?.value || '').trim();
-      if (!body) { showToast('Enter a message body first', true); return; }
-      const res = engine.postUNMessage({ senderId: state.playerNationId, scope, recipientId, subject, body });
-      if (res.ok && scope === 'public') {
-        engine.publishArticle({ category: 'diplomacy', headline: state.playerNationId + ': ' + subject, body, nationsInvolved: [state.playerNationId] });
-      }
-      showToast(res.ok ? 'Communiqué transmitted' : (res.error || 'Failed'), !res.ok);
-      refreshAll(); saveGame();
-    });
-    sheetBody.querySelectorAll('[data-acc-peace]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = engine.acceptPeace(state.playerNationId, b.dataset.accPeace);
-        showToast(res.ok ? 'Peace signed with ' + b.dataset.accPeace : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
-    sheetBody.querySelectorAll('[data-rej-peace]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = engine.rejectPeace(state.playerNationId, b.dataset.rejPeace);
-        showToast(res.ok ? 'Peace offer rejected' : (res.error || 'Failed'), !res.ok);
-        refreshAll(); saveGame();
-      });
-    });
+    const ctx = makeSheetCtx();
+    if (state.activeTab === 'inspector') renderInspectorSheet(ctx);
+    else if (state.activeTab === 'forces') renderForcesSheet(ctx);
+    else if (state.activeTab === 'research') renderResearchSheet(ctx);
+    else if (state.activeTab === 'coalition') renderCoalitionSheet(ctx);
+    else if (state.activeTab === 'un') renderCommsSheet(ctx);
+    else if (state.activeTab === 'warroom') renderWarRoomSheet(ctx);
+    else if (state.activeTab === 'map') renderMapSettingsSheet(ctx);
   }
 
   function showSelection(sel) {
@@ -1872,7 +1661,21 @@ async function main() {
     else if (state.activeTab === 'inspector') closeSheet();
   }
 
+  // Generous >=44px screen-space hit test for tapping a unit stack directly on the map
+  function pickUnitBadge(sx, sy) {
+    let best = null, bestD = 26;
+    for (const b of unitBadges) {
+      if (!b.c.visible) continue;
+      const bx = (b.c.position.x - cam.x) * cam.scale;
+      const by = (b.c.position.y - cam.y) * cam.scale;
+      const d = Math.hypot(bx - sx, by - sy);
+      if (d <= bestD) { bestD = d; best = b; }
+    }
+    return best;
+  }
+
   function handleTap(sx, sy) {
+    resDropdown.classList.add('hidden');
     const wx = cam.x + sx / cam.scale;
     const wy = cam.y + sy / cam.scale;
     const hit = pick(wx, wy);
@@ -1880,14 +1683,28 @@ async function main() {
     if (state.orderMode) {
       const ord = state.orderMode;
       if (!hit) { setOrderMode(null); return; }
+      if (ord.kind === 'attack') {
+        const targetId = hit.obj.id;
+        const preview = engine.getCombatPreview(state.playerNationId, [ord.unitId], targetId);
+        setOrderMode(null);
+        if (!preview.ok) {
+          showToast(preview.error || 'Cannot preview attack', true);
+          return;
+        }
+        const u = engine.state.units[ord.unitId];
+        state.selectedUnitId = ord.unitId;
+        state.combatPreview = preview;
+        showSelection({ level: 'stack', locationId: u ? u.locationId : targetId, ownerId: state.playerNationId });
+        return;
+      }
       if (ord.kind === 'move') {
         const targetId = hit.obj.id;
         const res = engine.moveUnit(ord.unitId, targetId);
-        showToast(res.ok ? ord.unitName + ' ordered to ' + (hit.obj.n || targetId) : (res.error || 'Cannot move there'), !res.ok);
+        showToast(res.ok ? ord.unitName + ' moving to ' + (hit.obj.n || targetId) : (res.error || 'Cannot move there'), !res.ok);
       } else if (ord.kind === 'airlift') {
         const destCity = Object.values(engine.state.cities).find((c) => c.provinceId === hit.obj.id);
         if (!destCity) {
-          showToast('Tap a province containing an owned/allied Level-2 Airbase city', true);
+          showToast('Tap a province with an owned/allied Airbase city', true);
           return;
         }
         const res = engine.airTransportUnit(ord.unitId, destCity.id);
@@ -1895,6 +1712,15 @@ async function main() {
       }
       setOrderMode(null);
       refreshAll(); saveGame();
+      return;
+    }
+
+    // Check direct Unit Stack tap first!
+    const badgeHit = pickUnitBadge(sx, sy);
+    if (badgeHit) {
+      state.selectedUnitId = badgeHit.grp.units[0]?.id || null;
+      state.combatPreview = null;
+      showSelection({ level: 'stack', locationId: badgeHit.grp.locationId, ownerId: badgeHit.grp.ownerId });
       return;
     }
 
@@ -1924,7 +1750,9 @@ async function main() {
 
   function refreshAll() {
     overlay = engine.getMapOverlayState();
+    state.highways = new Set(overlay.highways || []);
     drawPolitical();
+    rebuildCityMarkers();
     rebuildUnitAndWarLayers();
     drawRoutes(true);
     updateScaledElements();
@@ -2011,9 +1839,16 @@ async function main() {
   }, 1000);
 
   let pulseT = 0;
+  let pathTick = 0;
   app.ticker.add((ticker) => {
-    if (!warPulses.length) return;
     pulseT += ticker.deltaMS * 0.004;
+    moveAnimPhase += ticker.deltaMS * 0.00045;
+    pathTick += ticker.deltaMS;
+    if (pathTick >= 60) {
+      pathTick = 0;
+      drawMovePaths();
+    }
+    if (!warPulses.length) return;
     const s = cam.scale;
     for (const wp of warPulses) {
       const k = (Math.sin(pulseT + wp.phase) + 1) * 0.5;
@@ -2038,14 +1873,17 @@ async function main() {
 
   window.addEventListener('beforeunload', saveGame);
 
+  state.highways = new Set(overlay.highways || []);
+  rebuildCityMarkers();
   rebuildUnitAndWarLayers();
   resetView();
+  syncFabs();
   renderHUD();
 
   const loading = $('loading');
   if (loading) {
     loading.classList.add('done');
-    setTimeout(() => loading.remove(), 400);
+    setTimeout(() => loading.remove(), 350);
   }
 
   window.OCW = {

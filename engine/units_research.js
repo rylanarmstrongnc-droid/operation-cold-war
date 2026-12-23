@@ -1,6 +1,7 @@
 // Operation Cold War — Research Tree, Unit Production, Movement, Combat & Insurgency
 
-import { areAtWar, getRelation } from './geopolitics.js';
+import { areAtWar,
+  areAllies, getRelation } from './geopolitics.js';
 import {
   MILITARY_HIGHWAY_SPEED_MULTIPLIER,
   CITY_MOBILIZATION_HOURS,
@@ -1446,4 +1447,197 @@ export function tickInsurgencyDay(state, adjacency, clock, eventsOut = [], rng =
       });
     }
   }
+}
+
+
+// ---------------- Unit Stack Split / Merge & Combat Preview ----------------
+
+export function splitUnitStack(state, nationId, unitId, ratio = 0.5) {
+  const unit = state.units[unitId];
+  if (!unit || unit.hp <= 0) return { ok: false, error: 'Unit not found' };
+  if (unit.ownerId !== nationId) return { ok: false, error: 'Cannot split a unit you do not own' };
+  if (unit.status === 'airlift') return { ok: false, error: 'Cannot split a unit mid-airlift' };
+  if (unit.hp < 16) return { ok: false, error: 'Unit HP too low to split (min 16 HP)' };
+
+  const clamped = Math.max(0.25, Math.min(0.75, Number(ratio) || 0.5));
+  const splitHp = Math.max(8, Math.floor(unit.hp * clamped));
+  const remainHp = Number((unit.hp - splitHp).toFixed(2));
+  if (remainHp < 8) return { ok: false, error: 'Remaining HP too low to split' };
+
+  const newUnit = createUnitInstance(state, nationId, unit.type, unit.locationId);
+  newUnit.hp = splitHp;
+  newUnit.maxHp = Math.max(splitHp, UNIT_CATALOG[unit.type]?.maxHp || unit.maxHp);
+  newUnit.morale = unit.morale;
+  newUnit.embarked = unit.embarked;
+  newUnit.x = unit.x;
+  newUnit.y = unit.y;
+  newUnit.stackSize = Math.max(1, Math.floor((unit.stackSize || 1) / 2));
+
+  unit.hp = remainHp;
+  unit.stackSize = Math.max(1, (unit.stackSize || 1) - newUnit.stackSize);
+  state.units[newUnit.id] = newUnit;
+  return { ok: true, originalUnit: unit, newUnit };
+}
+
+export function mergeProvinceUnits(state, nationId, provinceId, unitIds = null) {
+  const filterSet = Array.isArray(unitIds) && unitIds.length > 0 ? new Set(unitIds) : null;
+  const eligible = Object.values(state.units).filter((u) =>
+    u.hp > 0 &&
+    u.ownerId === nationId &&
+    u.locationId === provinceId &&
+    u.status !== 'airlift' &&
+    (!filterSet || filterSet.has(u.id))
+  );
+
+  if (eligible.length < 2) {
+    return { ok: false, error: 'Need at least 2 units in the same province to merge' };
+  }
+
+  const byType = new Map();
+  for (const u of eligible) {
+    if (!byType.has(u.type)) byType.set(u.type, []);
+    byType.get(u.type).push(u);
+  }
+
+  let mergedCount = 0;
+  const survivingUnitIds = [];
+  for (const [type, list] of byType.entries()) {
+    if (list.length < 2) {
+      survivingUnitIds.push(list[0].id);
+      continue;
+    }
+    const baseTpl = UNIT_CATALOG[type];
+    const capHp = (baseTpl?.maxHp || list[0].maxHp) * 3;
+    const primary = list[0];
+    let combinedHp = primary.hp;
+    let combinedStack = primary.stackSize || 1;
+
+    for (let i = 1; i < list.length; i++) {
+      const other = list[i];
+      if (combinedHp + other.hp > capHp) {
+        survivingUnitIds.push(other.id);
+        continue;
+      }
+      combinedHp = Number((combinedHp + other.hp).toFixed(2));
+      combinedStack += other.stackSize || 1;
+      delete state.units[other.id];
+      mergedCount += 1;
+    }
+    primary.hp = combinedHp;
+    primary.maxHp = Math.max(primary.maxHp, combinedHp);
+    primary.stackSize = combinedStack;
+    survivingUnitIds.push(primary.id);
+  }
+
+  if (mergedCount === 0) {
+    return { ok: false, error: 'No same-type units available to merge (or stack at max capacity)' };
+  }
+  return { ok: true, mergedCount, survivingUnitIds };
+}
+
+export function getCombatPreview(state, graph, nationId, attackerIds, targetProvinceId) {
+  const targetProv = state.provinces[targetProvinceId];
+  const targetNode = graph?.nodes?.[targetProvinceId];
+  if (!targetProv && !targetNode) return { ok: false, error: 'Invalid target location' };
+
+  const idList = Array.isArray(attackerIds) ? attackerIds : [attackerIds];
+  const attackers = idList
+    .map((id) => state.units[id])
+    .filter((u) => u && u.hp > 0 && u.ownerId === nationId);
+  if (attackers.length === 0) return { ok: false, error: 'No valid attacking units selected' };
+
+  const targetOwnerId = targetProv ? targetProv.ownerId : null;
+  const defenders = Object.values(state.units).filter((u) => {
+    if (u.hp <= 0 || u.status === 'airlift' || u.locationId !== targetProvinceId) return false;
+    if (u.ownerId === nationId) return false;
+    if (areAllies(state.relations, nationId, u.ownerId)) return false;
+    return true;
+  });
+
+  const defMult = targetProv ? getProvinceDefenseMultiplier(state, targetProvinceId, graph?.adjacency || {}) : 1.0;
+  const hasCity = Object.values(state.cities).some((c) => c.provinceId === targetProvinceId);
+  const terrainKey = targetProv ? (hasCity ? 'urban' : targetProv.terrain) : 'shallow_ocean';
+  const terrainDef = (TERRAIN_MODIFIERS[terrainKey] || TERRAIN_MODIFIERS.plains).defense;
+  const bunkerLevel = targetProv?.bunkerLevel || 0;
+  const bunkerBonus = Number((bunkerLevel * 0.12).toFixed(2));
+  const ownerNation = targetOwnerId ? state.nations[targetOwnerId] : null;
+  const chokeBonus = ownerNation?.chokepoint ? ownerNation.chokepoint.defenseBonus : 0;
+  const borderMods = targetProv ? getCoalitionBorderModifiers(state, targetProvinceId, graph?.adjacency || {}) : { defenseBonus: 0 };
+
+  let attackerPower = 0;
+  for (const a of attackers) {
+    const ratio = Math.max(0.3, a.hp / (a.maxHp || 100));
+    const avgAtk = ((a.attack?.soft || 2) + (a.attack?.hard || 2)) * 0.5;
+    attackerPower += avgAtk * ratio * (a.hp / 30);
+  }
+
+  let defenderPower = 0;
+  for (const d of defenders) {
+    const ratio = Math.max(0.3, d.hp / (d.maxHp || 100));
+    const avgDef = ((d.defense?.soft || 2) + (d.defense?.hard || 2)) * 0.5;
+    defenderPower += avgDef * ratio * defMult * (d.hp / 30);
+  }
+
+  // ETA calculation from primary attacker
+  const lead = attackers[0];
+  let etaHours = 0;
+  let highwaySpeedBonus = false;
+  if (lead.locationId !== targetProvinceId && graph) {
+    const allowAmphib = state.nations[nationId]?.startingTransportUnlocked !== false;
+    const path = findPath(state, graph, lead.locationId, targetProvinceId, lead.domain, allowAmphib);
+    if (path && path.length > 1) {
+      let totalH = 0;
+      for (let i = 0; i < path.length - 1; i++) {
+        const nA = graph.nodes[path[i]];
+        const nB = graph.nodes[path[i + 1]];
+        const segDist = Math.max(15, dist2D(nA || { x: 0, y: 0 }, nB || { x: 0, y: 0 }));
+        const spd = Math.max(1, getEffectiveUnitSpeed(state, lead, path[i]));
+        if (state.provinces[path[i]]?.hasHighway) highwaySpeedBonus = true;
+        totalH += segDist / spd;
+      }
+      etaHours = Math.max(1, Math.ceil(totalH));
+    }
+  }
+
+  const ratio = defenderPower <= 0.1 ? 5.0 : attackerPower / defenderPower;
+  let verdict = 'Risky';
+  if (ratio >= 1.8) verdict = 'Decisive Victory';
+  else if (ratio >= 1.15) verdict = 'Favorable';
+  else if (ratio < 0.8) verdict = 'Disadvantaged';
+
+  const estimatedDefenderLossPct = defenders.length === 0 ? 0 : Math.min(100, Math.round(Math.min(1, ratio * 0.72) * 100));
+  const estimatedAttackerLossPct = defenders.length === 0 ? 0 : Math.min(95, Math.round(Math.min(1, (1 / Math.max(0.25, ratio)) * 0.52) * 100));
+
+  const needsWarDeclaration = Boolean(
+    targetOwnerId &&
+    targetOwnerId !== nationId &&
+    !areAtWar(state.relations, nationId, targetOwnerId) &&
+    !areAllies(state.relations, nationId, targetOwnerId)
+  );
+
+  return {
+    ok: true,
+    targetProvinceId,
+    targetName: targetProv?.name || targetProvinceId,
+    targetOwnerId,
+    attackerCount: attackers.length,
+    defenderCount: defenders.length,
+    attackerPower: Number(attackerPower.toFixed(1)),
+    defenderPower: Number(defenderPower.toFixed(1)),
+    defenseMultiplier: defMult,
+    etaHours,
+    estimatedAttackerLossPct,
+    estimatedDefenderLossPct,
+    verdict,
+    needsWarDeclaration,
+    modifiers: {
+      terrain: terrainKey,
+      terrainDefense: terrainDef,
+      bunkerLevel,
+      bunkerBonus,
+      chokepointBonus: chokeBonus,
+      borderCityBonus: borderMods.defenseBonus || 0,
+      highwaySpeedBonus,
+    },
+  };
 }

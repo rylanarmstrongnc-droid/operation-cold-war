@@ -65,6 +65,9 @@ import {
   resolveCombat,
   tickUnitsHour,
   tickInsurgencyDay,
+  splitUnitStack,
+  mergeProvinceUnits,
+  getCombatPreview,
 } from './units_research.js';
 import {
   initializeAIBrains,
@@ -254,6 +257,23 @@ export class OperationColdWarEngine {
     return orderAirTransportUnit(this.state, unitId, destinationCityId);
   }
 
+  splitUnitStack(nationId, unitId, ratio = 0.5) {
+    const res = splitUnitStack(this.state, nationId, unitId, ratio);
+    if (res.ok) this.emit('unit_split', { nationId, unitId, newUnitId: res.newUnit.id });
+    return res;
+  }
+
+  mergeProvinceUnits(nationId, provinceId, unitIds = null) {
+    const res = mergeProvinceUnits(this.state, nationId, provinceId, unitIds);
+    if (res.ok) this.emit('units_merged', { nationId, provinceId, mergedCount: res.mergedCount });
+    return res;
+  }
+
+  getCombatPreview(nationId, attackerIds, targetProvinceId) {
+    return getCombatPreview(this.state, this.movementGraph, nationId, attackerIds, targetProvinceId);
+  }
+
+
   applyToCoalition(nationId, coalitionId) {
     return applyToCoalition(this.state, nationId, coalitionId, this.clock);
   }
@@ -403,6 +423,9 @@ export class OperationColdWarEngine {
       isAnnexed: c.isAnnexed !== false,
       originalOwnerId: c.originalOwnerId || c.originalNationId || c.nationId,
       airbaseLevel: c.buildings?.airbase || 0,
+      buildings: { ...(c.buildings || {}) },
+      population: c.population || 0,
+      mobilizationHoursRemaining: c.mobilizationHoursRemaining || 0,
       morale: c.morale,
     }));
 
@@ -417,7 +440,16 @@ export class OperationColdWarEngine {
       hp: u.hp,
       maxHp: u.maxHp,
       status: u.status,
-      path: u.path,
+      path: u.path || [],
+      category: UNIT_CATALOG[u.type]?.category || 'infantry',
+      name: UNIT_CATALOG[u.type]?.name || u.type,
+      morale: u.morale ?? 80,
+      speed: u.speed || 20,
+      moveProgress: u.moveProgress || 0,
+      airlift: u.airlift ? { ...u.airlift } : null,
+      embarked: Boolean(u.embarked),
+      canCapture: Boolean(u.canCapture),
+      stackSize: u.stackSize || 1,
     }));
 
     return {

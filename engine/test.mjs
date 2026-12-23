@@ -758,3 +758,46 @@ test('R13: coalition debt payoff clears per-resource debt', () => {
   assert.equal(econ.debt, 0);
   assert.equal(econ.resourceDebt.fuel, 0);
 });
+
+
+test('Pass 1 regression: zero placeholder city names and non-zero 2026 powerIndex & GDP', () => {
+  const engine = new OperationColdWarEngine(mapData, { playerNationId: 'USA' });
+  const cities = Object.values(engine.state.cities);
+  const badNames = cities.filter((c) =>
+    /\b(Port|Command|Garrison|Industrial|Metro|North|South|East|West|Central)\s+City\s*\d*/i.test(c.name) ||
+    /\bCity\s+\d+$/i.test(c.name) ||
+    /\bDistrict$/i.test(c.name) ||
+    /\s{2,}/.test(c.name)
+  );
+  assert.equal(badNames.length, 0, 'Found placeholder or double-spaced city names: ' + badNames.slice(0, 5).map(c => c.name).join(', '));
+
+  for (const iso of ['USA', 'CHN', 'RUS', 'IND']) {
+    const n = engine.state.nations[iso];
+    assert.ok(n.powerIndex > 100, iso + ' powerIndex should be > 100, got ' + n.powerIndex);
+    assert.ok(n.gdpBillions > 1000, iso + ' gdpBillions should be > 1000, got ' + n.gdpBillions);
+  }
+});
+
+test('Pass 1 regression: splitUnitStack, mergeProvinceUnits, and getCombatPreview', () => {
+  const engine = new OperationColdWarEngine(mapData, { playerNationId: 'USA' });
+  const usaUnits = Object.values(engine.state.units).filter((u) => u.ownerId === 'USA' && u.domain === 'land');
+  assert.ok(usaUnits.length > 0);
+  const sample = usaUnits[0];
+  const origHp = sample.hp;
+
+  const splitRes = engine.splitUnitStack('USA', sample.id, 0.5);
+  assert.equal(splitRes.ok, true);
+  assert.ok(splitRes.newUnit.id !== sample.id);
+  assert.equal(Math.round(splitRes.originalUnit.hp + splitRes.newUnit.hp), Math.round(origHp));
+
+  const mergeRes = engine.mergeProvinceUnits('USA', sample.locationId, [sample.id, splitRes.newUnit.id]);
+  assert.equal(mergeRes.ok, true);
+  assert.equal(mergeRes.mergedCount, 1);
+
+  const iranProv = Object.values(engine.state.provinces).find((p) => p.ownerId === 'IRN');
+  const preview = engine.getCombatPreview('USA', [sample.id], iranProv.id);
+  assert.equal(preview.ok, true);
+  assert.ok(preview.attackerPower > 0);
+  assert.ok(['Decisive Victory', 'Favorable', 'Risky', 'Disadvantaged'].includes(preview.verdict));
+  assert.ok(preview.modifiers && typeof preview.modifiers.terrain === 'string');
+});

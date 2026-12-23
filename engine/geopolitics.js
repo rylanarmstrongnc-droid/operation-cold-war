@@ -349,6 +349,122 @@ export function areAllies(relations, a, b) {
  * Uses real entries from data/cities.json first, then deterministically creates named regional cities
  * across owned provinces so every nation hits its exact starting quota.
  */
+
+export function computePowerIndex(baseline) {
+  if (!baseline) return 25;
+  const score =
+    (baseline.activePersonnel || 0) / 12000 +
+    (baseline.armorCount || 0) / 28 +
+    (baseline.artilleryCount || 0) / 35 +
+    (baseline.combatAircraft || 0) * 0.22 +
+    (baseline.navalVessels || 0) * 0.45 +
+    (baseline.carriers || 0) * 28 +
+    (baseline.defenseBudgetBillions || 0) * 0.35 +
+    Math.sqrt(Math.max(1, baseline.gdpBillions || 10)) * 0.8;
+  return Math.max(15, Math.round(score));
+}
+
+function cleanCityName(name) {
+  return String(name || '').replace(/\s{2,}/g, ' ').trim();
+}
+
+const REAL_CITY_NAMES_BY_ISO = {
+  USA: ['Seattle', 'Houston', 'Phoenix', 'Denver', 'Atlanta', 'Boston', 'Philadelphia', 'San Diego', 'Norfolk', 'Anchorage', 'Honolulu', 'New Orleans'],
+  CHN: ['Guangzhou', 'Shenzhen', 'Wuhan', "Xi'an", 'Tianjin', 'Nanjing', 'Hangzhou', 'Qingdao', 'Harbin', 'Dalian'],
+  RUS: ['Novosibirsk', 'Yekaterinburg', 'Kazan', 'Vladivostok', 'Murmansk', 'Rostov-on-Don', 'Volgograd', 'Samara', 'Kaliningrad', 'Sochi'],
+  IND: ['Pune', 'Ahmedabad', 'Jaipur', 'Kochi', 'Visakhapatnam', 'Chandigarh', 'Lucknow', 'Surat', 'Nagpur', 'Bhopal'],
+  GBR: ['Manchester', 'Birmingham', 'Glasgow', 'Edinburgh', 'Liverpool', 'Bristol', 'Portsmouth', 'Belfast', 'Leeds', 'Plymouth'],
+  FRA: ['Marseille', 'Lyon', 'Toulouse', 'Nice', 'Bordeaux', 'Strasbourg', 'Toulon', 'Nantes', 'Lille', 'Brest'],
+  DEU: ['Munich', 'Hamburg', 'Frankfurt', 'Cologne', 'Stuttgart', 'Düsseldorf', 'Leipzig', 'Bremen', 'Kiel', 'Dresden'],
+  JPN: ['Osaka', 'Nagoya', 'Sapporo', 'Fukuoka', 'Yokohama', 'Kobe', 'Sendai', 'Hiroshima', 'Naha', 'Yokosuka'],
+  BRA: ['Rio de Janeiro', 'Brasília', 'Salvador', 'Fortaleza', 'Belo Horizonte', 'Manaus', 'Curitiba', 'Recife', 'Porto Alegre', 'Belém'],
+  KOR: ['Busan', 'Incheon', 'Daegu', 'Daejeon', 'Gwangju', 'Ulsan', 'Jeju', 'Pyeongtaek'],
+  PRK: ['Hamhung', 'Chongjin', 'Nampo', 'Wonsan', 'Sinuiju', 'Kaesong', 'Sariwon'],
+  UKR: ['Kharkiv', 'Odesa', 'Dnipro', 'Lviv', 'Zaporizhzhia', 'Mykolaiv', 'Vinnytsia', 'Poltava'],
+  IRN: ['Isfahan', 'Mashhad', 'Tabriz', 'Shiraz', 'Bandar Abbas', 'Ahvaz', 'Kermanshah', 'Bushehr'],
+  ISR: ['Tel Aviv', 'Haifa', 'Beersheba', 'Eilat', 'Ashdod', 'Netanya', 'Tiberias'],
+  TUR: ['Istanbul', 'Ankara', 'Izmir', 'Antalya', 'Adana', 'Bursa', 'Trabzon', 'Mersin'],
+  SAU: ['Riyadh', 'Jeddah', 'Dammam', 'Mecca', 'Medina', 'Tabuk', 'Jubail', 'Abha'],
+  EGY: ['Cairo', 'Alexandria', 'Suez', 'Port Said', 'Luxor', 'Aswan', 'Sharm El-Sheikh'],
+  PAK: ['Karachi', 'Lahore', 'Islamabad', 'Rawalpindi', 'Faisalabad', 'Peshawar', 'Quetta', 'Gwadar'],
+  IDN: ['Jakarta', 'Surabaya', 'Bandung', 'Medan', 'Makassar', 'Semarang', 'Balikpapan', 'Palembang'],
+  MEX: ['Guadalajara', 'Monterrey', 'Tijuana', 'Veracruz', 'Puebla', 'Mérida', 'Acapulco', 'Cancún'],
+  CAN: ['Toronto', 'Montreal', 'Vancouver', 'Calgary', 'Ottawa', 'Halifax', 'Edmonton', 'Winnipeg'],
+  AUS: ['Sydney', 'Melbourne', 'Brisbane', 'Perth', 'Adelaide', 'Darwin', 'Canberra', 'Hobart'],
+  ITA: ['Rome', 'Milan', 'Naples', 'Turin', 'Palermo', 'Genoa', 'Venice', 'Taranto'],
+  ESP: ['Madrid', 'Barcelona', 'Valencia', 'Seville', 'Bilbao', 'Málaga', 'Cádiz', 'Zaragoza'],
+  POL: ['Warsaw', 'Kraków', 'Gdańsk', 'Wrocław', 'Poznań', 'Szczecin', 'Lublin'],
+  VNM: ['Hanoi', 'Da Nang', 'Haiphong', 'Can Tho', 'Nha Trang', 'Hue'],
+  THA: ['Bangkok', 'Chiang Mai', 'Phuket', 'Pattaya', 'Hat Yai', 'Udon Thani'],
+  PHL: ['Manila', 'Cebu', 'Davao', 'Zamboanga', 'Iloilo', 'Subic Bay'],
+  ZAF: ['Johannesburg', 'Cape Town', 'Durban', 'Pretoria', 'Gqeberha', 'Bloemfontein'],
+  NGA: ['Lagos', 'Abuja', 'Kano', 'Port Harcourt', 'Ibadan', 'Kaduna'],
+  ARG: ['Buenos Aires', 'Córdoba', 'Rosario', 'Mendoza', 'Mar del Plata', 'Ushuaia'],
+  COL: ['Bogotá', 'Medellín', 'Cali', 'Cartagena', 'Barranquilla', 'Bucaramanga'],
+  VEN: ['Caracas', 'Maracaibo', 'Valencia', 'Barquisimeto', 'Puerto La Cruz', 'Ciudad Guayana'],
+  CUB: ['Havana', 'Santiago de Cuba', 'Camagüey', 'Holguín', 'Cienfuegos', 'Matanzas'],
+  TWN: ['Taipei', 'Kaohsiung', 'Taichung', 'Tainan', 'Hualien', 'Keelung'],
+  SYR: ['Damascus', 'Aleppo', 'Latakia', 'Homs', 'Tartus', 'Deir ez-Zor'],
+  IRQ: ['Baghdad', 'Basra', 'Mosul', 'Erbil', 'Kirkuk', 'Najaf'],
+  LBN: ['Beirut', 'Tripoli', 'Sidon', 'Tyre', 'Zahle'],
+  JOR: ['Amman', 'Aqaba', 'Irbid', 'Zarqa', 'Madaba'],
+  NLD: ['Amsterdam', 'Rotterdam', 'The Hague', 'Utrecht', 'Eindhoven', 'Groningen'],
+  SWE: ['Stockholm', 'Gothenburg', 'Malmö', 'Uppsala', 'Karlskrona', 'Luleå'],
+  NOR: ['Oslo', 'Bergen', 'Trondheim', 'Stavanger', 'Tromsø', 'Narvik'],
+  FIN: ['Helsinki', 'Tampere', 'Turku', 'Oulu', 'Rovaniemi', 'Vaasa'],
+  GRC: ['Athens', 'Thessaloniki', 'Patras', 'Heraklion', 'Piraeus', 'Alexandroupoli'],
+  ROU: ['Bucharest', 'Cluj-Napoca', 'Constanța', 'Timișoara', 'Iași', 'Brașov'],
+  BLR: ['Minsk', 'Gomel', 'Brest', 'Grodno', 'Vitebsk', 'Mogilev'],
+  KAZ: ['Astana', 'Almaty', 'Shymkent', 'Aktau', 'Karaganda', 'Aktobe'],
+  ARE: ['Abu Dhabi', 'Dubai', 'Sharjah', 'Fujairah', 'Al Ain'],
+  QAT: ['Doha', 'Al Wakrah', 'Al Khor', 'Dukhan'],
+  YEM: ["Sana'a", 'Aden', 'Al Hudaydah', 'Taiz', 'Mukalla'],
+  OMN: ['Muscat', 'Salalah', 'Sohar', 'Duqm'],
+  DZA: ['Algiers', 'Oran', 'Constantine', 'Annaba', 'Tamanrasset'],
+  MAR: ['Rabat', 'Casablanca', 'Tangier', 'Marrakesh', 'Agadir'],
+  ETH: ['Addis Ababa', 'Dire Dawa', 'Bahir Dar', 'Mekelle', 'Hawassa'],
+  KEN: ['Nairobi', 'Mombasa', 'Kisumu', 'Nakuru', 'Eldoret'],
+  CHL: ['Santiago', 'Valparaíso', 'Concepción', 'Antofagasta', 'Punta Arenas'],
+  PER: ['Lima', 'Arequipa', 'Trujillo', 'Cusco', 'Iquitos', 'Callao'],
+};
+
+const GEO_SUFFIXES = ['Harbor', 'Heights', 'Valley', 'Bay', 'Crossing', 'Ridge', 'Plains', 'Landing', 'Point', 'Basin'];
+
+function cleanProvBase(provName, countryName) {
+  const raw = cleanCityName(provName || countryName || 'Central')
+    .replace(/\s+(Province|Region|Territory|Prefecture|Oblast|State|District|Zone|Sector)$/i, '')
+    .replace(/^United States of America$/i, 'Columbia')
+    .trim();
+  return raw || cleanCityName(countryName) || 'Central';
+}
+
+function pickFallbackCityName(nationCode, countryName, prov, usedNames, idx) {
+  const curated = REAL_CITY_NAMES_BY_ISO[nationCode] || [];
+  for (const cand of curated) {
+    if (!usedNames.has(cand.toLowerCase())) {
+      usedNames.add(cand.toLowerCase());
+      return cand;
+    }
+  }
+  const base = cleanProvBase(prov?.name, countryName);
+  if (!usedNames.has(base.toLowerCase())) {
+    usedNames.add(base.toLowerCase());
+    return base;
+  }
+  for (let i = 0; i < GEO_SUFFIXES.length; i++) {
+    const suf = GEO_SUFFIXES[(idx + i) % GEO_SUFFIXES.length];
+    const cand = i % 2 === 0 ? `${base} ${suf}` : `Port ${base}`;
+    const finalCand = usedNames.has(cand.toLowerCase()) ? `New ${base} ${suf}` : cand;
+    if (!usedNames.has(finalCand.toLowerCase())) {
+      usedNames.add(finalCand.toLowerCase());
+      return finalCand;
+    }
+  }
+  const alt = `Upper ${base}`;
+  usedNames.add(alt.toLowerCase());
+  return alt;
+}
+
 function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, realCities, targetCount) {
   const sortedReal = [...realCities].sort((a, b) => {
     if (Boolean(a.cap) !== Boolean(b.cap)) return a.cap ? -1 : 1;
@@ -357,14 +473,17 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
 
   const chosen = [];
   const usedProvinces = new Set();
+  const usedNames = new Set();
 
   const addReal = (rc) => {
     const prov = ownedProvinces.find((p) => p.id === rc.p) || ownedProvinces[0];
     if (!prov) return;
+    const cleaned = cleanCityName(rc.n);
     usedProvinces.add(prov.id);
+    usedNames.add(cleaned.toLowerCase());
     chosen.push({
       id: `city_${nationCode}_${chosen.length + 1}`,
-      name: rc.n,
+      name: cleaned,
       nationId: nationCode,
       originalNationId: nationCode,
       originalOwnerId: nationCode,
@@ -373,7 +492,7 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
       provinceId: prov.id,
       x: rc.x ?? prov.x,
       y: rc.y ?? prov.y,
-      isCapital: chosen.length === 0, // exactly one capital per nation
+      isCapital: chosen.length === 0,
       population: rc.pop || 500000,
       isStartingCity: true,
       isConstructedCity: false,
@@ -381,7 +500,7 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
       mobilizationHoursRemaining: 0,
       morale: 75,
       buildings: {
-        airbase: chosen.length === 0 ? 1 : 0, // Capital starts with Level 1 airbase
+        airbase: chosen.length === 0 ? 1 : 0,
         armyBase: chosen.length === 0 ? 1 : 0,
         navalBase: 0,
         armsIndustry: chosen.length === 0 ? 1 : 0,
@@ -391,7 +510,6 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
     });
   };
 
-  // Pass 1: real cities on distinct provinces (capital first, then by population)
   for (const rc of sortedReal) {
     if (chosen.length >= targetCount) break;
     const prov = ownedProvinces.find((p) => p.id === rc.p) || ownedProvinces[0];
@@ -399,25 +517,19 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
     addReal(rc);
   }
 
-  // Fill remaining city slots up to targetCount deterministically across owned provinces
-  const regionLabels = ['North', 'South', 'East', 'West', 'Central', 'Metro', 'Industrial', 'Port', 'Command', 'Garrison'];
   const remainingProvs = ownedProvinces.filter((p) => !usedProvinces.has(p.id));
   let idx = 0;
 
   while (chosen.length < targetCount && ownedProvinces.length > 0 && idx < remainingProvs.length) {
     const prov = remainingProvs[idx];
-    const suffix = regionLabels[chosen.length % regionLabels.length];
-    const baseName = prov.n && !chosen.some((c) => c.name === prov.n)
-      ? `${prov.n} City`
-      : `${countryName} ${suffix} City ${chosen.length + 1}`;
-
-    const offsetAngle = (chosen.length * 1.7);
+    const cityName = pickFallbackCityName(nationCode, countryName, prov, usedNames, chosen.length);
+    const offsetAngle = chosen.length * 1.7;
     const sameProvCount = chosen.filter((c) => c.provinceId === prov.id).length;
     const jitter = sameProvCount > 0 ? 4 * sameProvCount : 0;
 
     chosen.push({
       id: `city_${nationCode}_${chosen.length + 1}`,
-      name: baseName,
+      name: cityName,
       nationId: nationCode,
       originalNationId: nationCode,
       originalOwnerId: nationCode,
@@ -427,7 +539,7 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
       x: Number(((prov.x || 0) + Math.cos(offsetAngle) * jitter).toFixed(1)),
       y: Number(((prov.y || 0) + Math.sin(offsetAngle) * jitter).toFixed(1)),
       isCapital: chosen.length === 0,
-      population: chosen.length === 0 ? 1200000 : 350000,
+      population: chosen.length === 0 ? 1200000 : 380000,
       isStartingCity: true,
       isConstructedCity: false,
       mobilized: true,
@@ -445,8 +557,7 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
     idx += 1;
   }
 
-  // Only if the nation owns fewer provinces than its quota: share provinces, preferring leftover real cities
-  const leftoverReal = sortedReal.filter((rc) => !chosen.some((c) => c.name === rc.n));
+  const leftoverReal = sortedReal.filter((rc) => !usedNames.has(cleanCityName(rc.n).toLowerCase()));
   let shareIdx = 0;
   while (chosen.length < targetCount && ownedProvinces.length > 0) {
     if (shareIdx < leftoverReal.length) {
@@ -455,13 +566,13 @@ function buildStartingCitiesForNation(nationCode, countryName, ownedProvinces, r
       continue;
     }
     const prov = ownedProvinces[chosen.length % ownedProvinces.length];
-    const suffix = regionLabels[chosen.length % regionLabels.length];
+    const cityName = pickFallbackCityName(nationCode, countryName, prov, usedNames, chosen.length);
     const sameProvCount = chosen.filter((c) => c.provinceId === prov.id).length;
     const jitter = 4 * (sameProvCount + 1);
     const offsetAngle = chosen.length * 1.7;
     chosen.push({
       id: `city_${nationCode}_${chosen.length + 1}`,
-      name: `${prov.n || countryName} ${suffix} District`,
+      name: cityName,
       nationId: nationCode,
       originalNationId: nationCode,
       originalOwnerId: nationCode,
@@ -561,6 +672,9 @@ export function createInitialGeopolitics(mapData, options = {}) {
       powerCityTier,
       startingCityQuota: targetCityCount,
       baseline2026: baseline,
+      powerIndex: computePowerIndex(baseline),
+      gdpBillions: Math.round(baseline.gdpBillions || 0),
+      population: totalPop || nationCities.reduce((s, x) => s + (x.population || 0), 0),
       chokepoint,
       coalitionId: null,
       formerCoalitionNeighbors: [], // tracks allies who left coalition for border defense bonus
