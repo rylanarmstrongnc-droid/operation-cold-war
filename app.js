@@ -458,8 +458,8 @@ async function main() {
   function stanceOf(nationId) {
     if (!nationId) return 'neutral';
     if (nationId === state.playerNationId) return 'you';
-    if (areAtWar(engine.state, state.playerNationId, nationId)) return 'enemy';
-    if (areAllies(engine.state, state.playerNationId, nationId)) return 'ally';
+    if (areAtWar(engine.state.relations, state.playerNationId, nationId)) return 'enemy';
+    if (areAllies(engine.state.relations, state.playerNationId, nationId)) return 'ally';
     return 'neutral';
   }
 
@@ -1129,15 +1129,16 @@ async function main() {
       const pt = (t) => ({ x: (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * cx + t * t * x1, y: (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * cy + t * t * y1 });
       const N = 36;
       const col = a.intercepted ? 0xff9f43 : 0xfff1a8;
-      for (const [w, al] of [[7, 0.12], [4, 0.25], [1.8, 0.95]]) {
+      const pxw = (w) => Math.max(w / s, w * 0.55);
+      for (const [w, al, c] of [[11, 0.22, 0xff5a1f], [6.5, 0.5, 0xff8a2a], [3, 0.95, a.intercepted ? 0xffb35c : 0xffd25a], [1.4, 1, 0xfffbe6]]) {
         const p0 = pt(0);
         gMissiles.moveTo(p0.x, p0.y);
         for (let i = 1; i <= N; i++) { const p = pt(i / N); gMissiles.lineTo(p.x, p.y); }
-        gMissiles.stroke({ color: w > 2 ? 0xff7a3d : col, width: w / s, alpha: al, cap: 'round' });
+        gMissiles.stroke({ color: c, width: pxw(w), alpha: al, cap: 'round', join: 'round' });
       }
       const head = pt(missilePhase);
-      gMissiles.circle(head.x, head.y, 7 / s).fill({ color: 0xffb347, alpha: 0.35 });
-      gMissiles.circle(head.x, head.y, 3 / s).fill({ color: 0xffffff, alpha: 1 });
+      gMissiles.circle(head.x, head.y, Math.max(7 / s, 4)).fill({ color: 0xffb347, alpha: 0.35 });
+      gMissiles.circle(head.x, head.y, Math.max(3 / s, 1.8)).fill({ color: 0xffffff, alpha: 1 });
       const k = 0.5 + 0.5 * Math.sin(missilePhase * Math.PI * 2);
       gMissiles.circle(x1, y1, (6 + k * 8) / s).stroke({ color: a.intercepted ? 0xffb347 : 0xff4d5e, width: 2 / s, alpha: 0.9 });
     }
