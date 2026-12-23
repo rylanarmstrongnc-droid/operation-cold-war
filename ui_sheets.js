@@ -254,7 +254,7 @@ export function renderInspectorSheet(ctx) {
             (cp.modifiers.bunkerLevel > 0 ? '<span class="tag-pill gold">Bunker L' + cp.modifiers.bunkerLevel + '</span>' : '') +
             (cp.modifiers.chokepointBonus > 0 ? '<span class="tag-pill red">Chokepoint +' + Math.round(cp.modifiers.chokepointBonus * 100) + '%</span>' : '') +
             (cp.modifiers.highwaySpeedBonus ? '<span class="tag-pill gold">Highway +50% Spd</span>' : '') +
-            (cp.transitLabel ? '<span class="tag-pill ' + (cp.reachable === false && cp.transitMode.indexOf('Out of Range') === 0 ? 'red' : 'blue') + '">' + escHtml(cp.transitLabel) + (cp.etaHours > 0 ? ' · ' + fmtEta(cp.etaHours) : '') + '</span>' : '') +
+            (cp.transitLabel ? '<span class="tag-pill ' + (cp.reachable === false && cp.transitMode.indexOf('Out of Range') === 0 ? 'red' : 'blue') + '">' + escHtml(cp.transitLabel) + (cp.etaHours > 0 ? (String(cp.transitLabel).endsWith(' · ' + Math.ceil(cp.etaHours) + 'h') ? ' (' + fmtEta(cp.etaHours).split('(')[1] : ' · ' + fmtEta(cp.etaHours)) : '') + '</span>' : '') +
             (cp.surprise ? '<span class="tag-pill surprise">+' + cp.surprise.pct + '% Surprise Strike' + (cp.surprise.detected ? ' (detected by ' + escHtml(cp.surprise.detectedBy) + ')' : '') + '</span>' : '') +
           '</div>' +
           (cp.transitNote ? '<div class="row-sub" style="margin-bottom:6px' + (cp.reachable === false ? ';color:#ffb3ba' : '') + '">' + escHtml(cp.transitNote) + '</div>' : '') +
