@@ -344,7 +344,7 @@ export function recordEventsToNewspaper(state, events, clock) {
     } else if (ev.type === 'province_captured') {
       publishArticle(state, {
         category: 'battle',
-        headline: `${state.nations[ev.toNation]?.name || ev.toNation} Forces Capture ${ev.provinceName}`,
+        headline: `${state.nations[ev.toNation]?.name || ev.toNation} Captures ${ev.provinceName}`,
         body: `Ground forces from ${state.nations[ev.toNation]?.name || ev.toNation} seized ${ev.provinceName} from ${state.nations[ev.fromNation]?.name || ev.fromNation}.`,
         nationsInvolved: [ev.toNation, ev.fromNation],
         severity: 'medium',
@@ -533,12 +533,17 @@ export function tickAIDecisions(state, graph, clock, eventsOut = [], hookTotalHo
       }
     }
 
-    // 1c. Respond to pending peace offers addressed to this AI nation
-    for (const offer of Object.values(state.peaceOffers || {})) {
+    // 1c. Respond to pending peace offers addressed to this AI nation & expire stale offers
+    for (const [offerKey, offer] of Object.entries(state.peaceOffers || {})) {
+      if (!areAtWar(state.relations, offer.fromId, offer.toId) || day - (offer.day || 1) > 7) {
+        delete state.peaceOffers[offerKey];
+        continue;
+      }
       if (offer.toId !== nationId) continue;
       const myPower = Object.values(state.units).filter((u) => u.ownerId === nationId && u.hp > 0).reduce((t, u) => t + u.hp, 0);
       const theirPower = Object.values(state.units).filter((u) => u.ownerId === offer.fromId && u.hp > 0).reduce((t, u) => t + u.hp, 0);
-      const warFatigue = nation.morale < 50 || myPower < theirPower * 0.6;
+      const econExhausted = ((econ.debt || 0) > 0 || (econ.resources?.money || 0) < 500) && myPower < theirPower * 0.85;
+      const warFatigue = nation.morale < 50 || myPower < theirPower * 0.6 || econExhausted;
       if (warFatigue) acceptPeace(state, nationId, offer.fromId, clock);
     }
 

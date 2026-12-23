@@ -423,7 +423,9 @@ export function targetHasDetection(state, locationId, defenderNationId) {
   const sam = Object.values(state.units).some((u) => u.hp > 0 && u.locationId === locationId && u.type === 'sam_battery' && (u.level || 1) >= 1 &&
     (u.ownerId === defenderNationId || areAllies(state.relations, u.ownerId, defenderNationId)));
   if (sam) return { detected: true, by: 'SAM battery' };
-  const city = Object.values(state.cities).find((c) => c.provinceId === locationId);
+  const city = Object.values(state.cities).find(
+    (c) => c.provinceId === locationId && (c.nationId === defenderNationId || areAllies(state.relations, c.nationId, defenderNationId))
+  );
   if (city && (city.buildings?.airbase || 0) >= 2) return { detected: true, by: 'L2 airbase radar' };
   const stealthEscort = Object.values(state.units).some((u) => u.hp > 0 && u.locationId === locationId && u.stealth &&
     (u.ownerId === defenderNationId || areAllies(state.relations, u.ownerId, defenderNationId)));
@@ -454,13 +456,14 @@ export function applySurpriseStrike(state, attacker, defender, battleReport) {
   battleReport.damageToDefender = Number((battleReport.damageToDefender + extra).toFixed(2));
   // Surprise also blunts the defender's return fire on the opening strike
   const refund = Number((battleReport.damageToAttacker * s.bonus * 0.5).toFixed(2));
-  attacker.hp = Number((attacker.hp + refund).toFixed(2));
-  battleReport.damageToAttacker = Number((battleReport.damageToAttacker - refund).toFixed(2));
+  attacker.hp = Number(Math.min(attacker.maxHp, attacker.hp + refund).toFixed(2));
+  battleReport.damageToAttacker = Number(Math.max(0, battleReport.damageToAttacker - refund).toFixed(2));
   battleReport.surpriseStrike = true;
   battleReport.surpriseBonusPct = s.pct;
   battleReport.surpriseDetected = s.detected;
   battleReport.surpriseDetectedBy = s.detectedBy;
   battleReport.defenderDestroyed = defender.hp <= 0;
+  battleReport.attackerDestroyed = attacker.hp <= 0;
 }
 
 export function doctrineCombatAdjust(state, attacker, defender, report) {
@@ -498,14 +501,62 @@ export const MARKET_FEE = 0.04;
 
 const ME_STATES = new Set(['IRN', 'ISR', 'SAU', 'IRQ', 'SYR', 'YEM', 'ARE', 'QAT', 'KWT', 'BHR', 'OMN', 'LBN', 'JOR']);
 
+function marketTargetMultipliers(wp) {
+  return {
+    manpower: 1,
+    supplies: 1 + wp.totalWars * 0.03,
+    components: 1 + wp.totalWars * 0.025,
+    fuel: 1 + wp.middleEastWars * 0.14 + wp.totalWars * 0.02,
+    electronics: 1 + wp.totalWars * 0.05 + wp.middleEastWars * 0.03,
+    rareMaterials: 1 + wp.totalWars * 0.055 + wp.middleEastWars * 0.02,
+  };
+}
+
 export function initMarket(state) {
   if (state.market) return;
+  const wp = warPressure(state);
+  const targets = marketTargetMultipliers(wp);
   const prices = { money: 1 };
   const history = { money: [1] };
-  for (const r of MARKET_RESOURCES) { prices[r] = MARKET_BASE_PRICE[r]; history[r] = [MARKET_BASE_PRICE[r]]; }
-  state.market = { prices, history, pressure: {}, trades: 0 };
+  const OPENING_POINTS = 8;
+  // Seed a deterministic 8-point pre-Day-1 sparkline ramping from pre-crisis base into Day-1 war pressure
+  for (const r of MARKET_RESOURCES) {
+    const base = MARKET_BASE_PRICE[r];
+    const targetMult = targets[r];
+    // Open at ~65% of active Day-1 war-pressure lift so markets visibly react immediately while still leaving room to climb
+    const openMult = 1 + (targetMult - 1) * 0.65;
+    const pts = [];
+    for (let i = 0; i < OPENING_POINTS; i++) {
+      const frac = i / (OPENING_POINTS - 1);
+      const wave = 0.008 * Math.sin((i + 1) * 1.15 + r.length * 0.7);
+      const mult = 1 + (openMult - 1) * (0.15 + 0.85 * frac) + wave * (1 - 0.35 * frac);
+      pts.push(Number((base * mult).toFixed(3)));
+    }
+    history[r] = pts;
+    prices[r] = pts[pts.length - 1];
+  }
+  state.market = { prices, history, pressure: {}, trades: 0, nudgedEscalations: [] };
   state.tradeOffers = state.tradeOffers || [];
   state._tradeSeq = state._tradeSeq || 1;
+}
+
+export function nudgeMarketOnEscalation(state, triggerId) {
+  initMarket(state);
+  const m = state.market;
+  if (!Array.isArray(m.nudgedEscalations)) m.nudgedEscalations = [];
+  if (triggerId && m.nudgedEscalations.includes(triggerId)) return;
+  if (triggerId) m.nudgedEscalations.push(triggerId);
+  const wp = warPressure(state);
+  const targets = marketTargetMultipliers(wp);
+  for (const r of MARKET_RESOURCES) {
+    const base = MARKET_BASE_PRICE[r];
+    const target = base * targets[r];
+    const next = Number((m.prices[r] + (target - m.prices[r]) * 0.42).toFixed(3));
+    m.prices[r] = next;
+    if (!Array.isArray(m.history[r])) m.history[r] = [base];
+    m.history[r].push(next);
+    if (m.history[r].length > 48) m.history[r].shift();
+  }
 }
 
 export function warPressure(state) {
@@ -524,12 +575,7 @@ export function tickMarketHour(state, clock) {
   initMarket(state);
   const m = state.market;
   const wp = warPressure(state);
-  const targets = {
-    manpower: 1, supplies: 1 + wp.totalWars * 0.03, components: 1 + wp.totalWars * 0.025,
-    fuel: 1 + wp.middleEastWars * 0.14 + wp.totalWars * 0.02,
-    electronics: 1 + wp.totalWars * 0.05 + wp.middleEastWars * 0.03,
-    rareMaterials: 1 + wp.totalWars * 0.055 + wp.middleEastWars * 0.02,
-  };
+  const targets = marketTargetMultipliers(wp);
   const t = clock ? ((clock.getDay() - 1) * 24 + clock.getHour()) : 0;
   for (const r of MARKET_RESOURCES) {
     const base = MARKET_BASE_PRICE[r];

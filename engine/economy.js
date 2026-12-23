@@ -789,8 +789,15 @@ export function tryFinalizeCoalitionAdmission(state, coalitionId, applicantId, c
     // Coalition reserve immediately pays off applicant debt
     coalition.reserve.money = Number((coalition.reserve.money - debtOwed).toFixed(2));
     econ.debt = 0;
-    if (econ.resourceDebt) {
-      for (const k of Object.keys(econ.resourceDebt)) econ.resourceDebt[k] = 0;
+  }
+  if (econ.resourceDebt) {
+    for (const k of Object.keys(econ.resourceDebt)) {
+      const rDebt = Math.max(0, econ.resourceDebt[k] || 0);
+      if (rDebt > 0 && coalition.reserve && (coalition.reserve[k] || 0) > 0) {
+        const paid = Math.min(coalition.reserve[k], rDebt);
+        coalition.reserve[k] = Number((coalition.reserve[k] - paid).toFixed(2));
+      }
+      econ.resourceDebt[k] = 0;
     }
   }
 

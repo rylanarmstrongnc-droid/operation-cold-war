@@ -1,6 +1,6 @@
 // Operation Cold War — Clean Game-Like Bottom Sheets, Unit Stack Tray, Combat Preview, War Room & Comms Center
 
-import { SVG, unitArtHtml, categorySvg } from './ui_icons.js';
+import { SVG, UI_SVG, unitArtHtml, categorySvg } from './ui_icons.js';
 
 export const RES_META = [
   { key: 'money', label: 'Treasury', abbr: 'Cash' },
@@ -137,6 +137,58 @@ function unitEtaHours(engine, unit) {
   }
   return Math.max(1, Math.ceil(total));
 }
+
+// =========================================================================
+// MOBILE UI PHASE 1 HELPERS — status, costs, prefs, jump-to-location
+// =========================================================================
+function unitStatusKey(u) {
+  const st = String(u.status || 'idle').toLowerCase();
+  if (st === 'combat' || st === 'fighting' || st === 'engaged') return 'combat';
+  if (st === 'airlift') return 'airlift';
+  if (st === 'moving' || (u.path && u.path.length)) return 'moving';
+  return 'idle';
+}
+function unitStatusLabel(k) {
+  return k === 'combat' ? 'Fighting' : k === 'moving' ? 'Moving' : k === 'airlift' ? 'Airlift' : 'Idle';
+}
+function statusPillHtml(u) {
+  const k = unitStatusKey(u);
+  return '<span class="status-pill status-' + k + '">' + unitStatusLabel(k) + '</span>';
+}
+function costPillsHtml(cost, econ) {
+  if (!cost) return '';
+  return Object.entries(cost).filter(([, v]) => v > 0).map(([k, v]) => {
+    const m = RES_META.find((r) => r.key === k);
+    const have = econ && econ.resources ? (econ.resources[k] || 0) : Infinity;
+    return '<span class="cost-pill' + (have < v ? ' short' : '') + '">' + (SVG[k] || '') + fmtNum(v) + ' ' + (m ? m.abbr : k) + '</span>';
+  }).join('');
+}
+function unitLocXY(engine, provById, u) {
+  const p = provById && provById[u.locationId];
+  if (p && p.x !== undefined) return { x: p.x, y: p.y };
+  const n = engine.movementGraph && engine.movementGraph.nodes ? engine.movementGraph.nodes[u.locationId] : null;
+  if (n && n.x !== undefined) return { x: n.x, y: n.y };
+  if (u.x !== undefined && u.y !== undefined) return { x: u.x, y: u.y };
+  return null;
+}
+const UI_PREF_KEYS = { audio: 'ocw.ui.audio', anim: 'ocw.ui.anim' };
+function readUiPref(kind) {
+  try { return localStorage.getItem(UI_PREF_KEYS[kind]) !== 'off'; } catch (_) { return true; }
+}
+export function applyUiPrefs() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.dataset.uiAudio = readUiPref('audio') ? 'on' : 'off';
+  root.dataset.uiAnim = readUiPref('anim') ? 'on' : 'off';
+}
+function setUiPref(kind, on) {
+  try { localStorage.setItem(UI_PREF_KEYS[kind], on ? 'on' : 'off'); } catch (_) {}
+  applyUiPrefs();
+  try {
+    document.dispatchEvent(new CustomEvent('ocw:ui-pref', { detail: { kind, enabled: on, audio: readUiPref('audio'), anim: readUiPref('anim') } }));
+  } catch (_) {}
+}
+if (typeof document !== 'undefined') applyUiPrefs();
 
 export function renderResourceDropdown(ctx) {
   const { engine, state, el } = ctx;
@@ -290,12 +342,19 @@ export function renderInspectorSheet(ctx) {
       missileHtml +
       previewHtml +
       '<div class="unit-strip">' + cardsHtml + '</div>' +
-      '<div class="row-card">' +
+      '<div class="row-card army-detail">' +
         '<div class="row-thumb">' + artFor(engine, activeUnit) + '</div>' +
         '<div class="row-main">' +
           '<div class="row-title">' + escHtml((metaOf(engine, activeUnit) || {}).displayName || activeUnit.name) + '</div>' +
           '<div class="row-sub">' + escHtml((metaOf(engine, activeUnit) || {}).servicedLabel || '') + ' · ' + escHtml(((metaOf(engine, activeUnit) || {}).upgradeName) || '') + '</div>' +
-          '<div class="row-sub">HP ' + Math.round(activeUnit.hp) + '/' + Math.round(activeUnit.maxHp) + ' · Morale ' + Math.round(activeUnit.morale) + '% · Spd ' + activeUnit.speed + '</div>' +
+          '<div class="stat-pills">' + statusPillHtml(activeUnit) +
+            '<span class="stat-pill">HP <b>' + Math.round(activeUnit.hp) + '/' + Math.round(activeUnit.maxHp) + '</b></span>' +
+            '<span class="stat-pill">Morale <b>' + Math.round(activeUnit.morale) + '%</b></span>' +
+            '<span class="stat-pill">Spd <b>' + activeUnit.speed + '</b></span>' +
+            '<span class="stat-pill">Atk <b>' + Math.round(activeUnit.attack || 10) + '</b></span>' +
+            '<span class="stat-pill">Def <b>' + Math.round(activeUnit.defense || 10) + '</b></span>' +
+          '</div>' +
+          '<div class="hp-bar detail"><div class="hp-fill ' + hpClass(activeUnit.hp, activeUnit.maxHp) + '" style="width:' + Math.max(4, Math.min(100, Math.round((activeUnit.hp / (activeUnit.maxHp || 100)) * 100))) + '%"></div></div>' +
           (destName ? '<div class="row-sub" style="color:#8fd0ff">Heading to ' + escHtml(destName) + ' · ETA ' + fmtEta(eta) + '</div>' : '') +
         '</div>' +
       '</div>' +
@@ -556,7 +615,8 @@ export function renderInspectorSheet(ctx) {
           actionHtml = '<div class="row-sub">Max Level</div>';
         }
       }
-      return '<div class="fac-card"><div class="fac-top"><div class="fac-name">' + f.ico + '<span>' + f.label + '</span></div><div class="fac-pips">' + pips + '</div></div>' + actionHtml + '</div>';
+      return '<div class="fac-card"><div class="fac-top"><div class="fac-name">' + f.ico + '<span>' + f.label + '</span></div><span class="fac-lvl-badge' + (lvl >= f.max ? ' max' : '') + '">L' + lvl + '/' + f.max + '</span></div>' +
+        '<div class="fac-pips" aria-hidden="true" style="margin-top:-2px">' + pips + '</div>' + actionHtml + '</div>';
     }).join('');
 
     const annexAction = isOwner && city.isOccupied && !city.isAnnexed && !annexJob
@@ -592,7 +652,7 @@ export function renderInspectorSheet(ctx) {
           '<div class="locked-main"><div class="row-title">' + escHtml(cardTitleOf(m, tpl.name)) + ' <span class="tag-pill ' + (m.stealth ? 'surprise' : '') + '">' + escHtml(m.tierRole) + '</span></div>' +
           '<div class="row-sub">' + m.unitsPerSquadron + (tpl.domain === 'air' ? ' ' + m.shortModel + 's' : ' per unit') + ' · ' + info.hours + 'h · ' + fmtCost(info.cost) + '</div>' +
           '<div class="row-sub">' + (m.stealth ? '<span class="stealth-tag">STEALTH +' + m.surpriseBonusPct + '% Surprise</span> · ' : '') + 'Requires ' + escHtml(why) + dayLock + '</div></div>' +
-          '<button class="btn gold locked-btn" data-unlock-tech="' + escHtml(tpl.requiresResearch) + '" data-unlock-cat="' + escHtml(tech?.category || 'air') + '">Unlock in Tech</button>' +
+          '<button class="btn gold locked-btn" data-unlock-tech="' + escHtml(tpl.requiresResearch) + '" data-unlock-cat="' + escHtml(tech?.category || 'air') + '">' + UI_SVG.jump + ' Go to Tech</button>' +
         '</div>';
       }).join('');
       mobilizeHtml =
@@ -608,10 +668,10 @@ export function renderInspectorSheet(ctx) {
 
     const cTab = state.citySubTab || 'infra';
     const cityTabBar =
-      '<div class="chip-bar">' +
-        '<button class="chip-btn' + (cTab === 'infra' ? ' active' : '') + '" data-city-tab="infra">Infrastructure</button>' +
-        '<button class="chip-btn' + (cTab === 'mobilize' ? ' active' : '') + '" data-city-tab="mobilize">Mobilize Units</button>' +
-        '<button class="chip-btn' + (cTab === 'economy' ? ' active' : '') + '" data-city-tab="economy">Economy</button>' +
+      '<div class="chip-bar fit-tabs city-cmd-tabs" role="tablist" aria-label="City Command">' +
+        '<button class="chip-btn' + (cTab === 'infra' ? ' active' : '') + '" role="tab" aria-selected="' + (cTab === 'infra') + '" data-city-tab="infra">' + UI_SVG.infra + '<span>Infrastructure</span></button>' +
+        '<button class="chip-btn' + (cTab === 'mobilize' ? ' active' : '') + '" role="tab" aria-selected="' + (cTab === 'mobilize') + '" data-city-tab="mobilize">' + UI_SVG.mobilize + '<span>Mobilize Units</span></button>' +
+        '<button class="chip-btn' + (cTab === 'economy' ? ' active' : '') + '" role="tab" aria-selected="' + (cTab === 'economy') + '" data-city-tab="economy">' + UI_SVG.economy + '<span>Economy</span></button>' +
       '</div>';
 
     const tabBody =
@@ -775,38 +835,67 @@ export function renderForcesSheet(ctx) {
   sheetSub.textContent = plural(myUnits.length, 'active unit') + ' under ' + state.playerNationId + ' command';
   sheetBackBtn.classList.add('hidden');
 
-  const domains = ['all', 'land', 'air', 'naval', 'missile'];
-  const filtered = state.forcesFilter === 'all' ? myUnits : myUnits.filter((u) => u.domain === state.forcesFilter);
+  const DOMAINS = [['land', 'Land'], ['air', 'Air'], ['naval', 'Naval'], ['missile', 'Missiles']];
+  const filter = state.forcesFilter || 'all';
+  const countOf = (d) => myUnits.filter((u) => u.domain === d).length;
+  const filtered = filter === 'all' ? myUnits : myUnits.filter((u) => u.domain === filter);
+
+  const forceRow = (u) => {
+    const loc = provById[u.locationId]?.n || u.locationId;
+    const eta = unitEtaHours(engine, u);
+    const pct = Math.max(4, Math.min(100, Math.round((u.hp / (u.maxHp || 100)) * 100)));
+    const stackKey = escHtml(u.locationId + '|' + u.ownerId);
+    return '<div class="row-card force-row">' +
+      '<div class="row-thumb" data-open-stack="' + stackKey + '" data-unit-id="' + escHtml(u.id) + '">' + artFor(engine, u) + '</div>' +
+      '<div class="row-main" data-open-stack="' + stackKey + '" data-unit-id="' + escHtml(u.id) + '">' +
+        '<div class="row-title">' + escHtml((metaOf(engine, u) || {}).displayName || u.name) + ' ' + statusPillHtml(u) + '</div>' +
+        '<div class="row-sub">' + escHtml((metaOf(engine, u) || {}).servicedLabel || '') + '</div>' +
+        '<div class="row-sub">' + escHtml(loc) + (eta > 0 ? ' · ETA ' + fmtEta(eta) : '') + '</div>' +
+        '<div class="mini-hp"><div class="hp-bar"><div class="hp-fill ' + hpClass(u.hp, u.maxHp) + '" style="width:' + pct + '%"></div></div>' +
+          '<span class="hp-txt">' + Math.round(u.hp) + '/' + Math.round(u.maxHp || 100) + ' HP</span></div>' +
+      '</div>' +
+      '<div class="force-actions">' +
+        '<button class="btn" data-jump-unit="' + escHtml(u.id) + '" aria-label="Jump to ' + escHtml(u.name) + ' on map">' + UI_SVG.jump + ' Jump</button>' +
+        '<button class="btn primary" data-open-stack="' + stackKey + '" data-unit-id="' + escHtml(u.id) + '" aria-label="Select ' + escHtml(u.name) + '">' + UI_SVG.select + ' Select</button>' +
+      '</div>' +
+    '</div>';
+  };
+
+  let listHtml = '';
+  if (filtered.length === 0) {
+    listHtml = '<div class="row-sub">No units in this branch yet.</div>';
+  } else if (filter === 'all') {
+    for (const [d, lbl] of DOMAINS) {
+      const grp = filtered.filter((u) => u.domain === d);
+      if (!grp.length) continue;
+      const moving = grp.filter((u) => unitStatusKey(u) !== 'idle').length;
+      listHtml += '<div class="domain-head"><span>' + lbl + '</span><span class="cnt">' + plural(grp.length, 'unit') + (moving ? ' · ' + moving + ' active orders' : ' · all idle') + '</span></div>' +
+        '<div class="card-list">' + grp.map(forceRow).join('') + '</div>';
+    }
+    const other = filtered.filter((u) => !DOMAINS.some(([d]) => d === u.domain));
+    if (other.length) listHtml += '<div class="domain-head"><span>Other</span><span class="cnt">' + plural(other.length, 'unit') + '</span></div><div class="card-list">' + other.map(forceRow).join('') + '</div>';
+  } else {
+    listHtml = '<div class="card-list">' + filtered.map(forceRow).join('') + '</div>';
+  }
 
   sheetBody.innerHTML =
-    '<div class="chip-bar">' +
-      domains.map((d) => '<button class="chip-btn' + (state.forcesFilter === d ? ' active' : '') + '" data-ff="' + d + '">' + d.charAt(0).toUpperCase() + d.slice(1) + '</button>').join('') +
+    '<div class="chip-bar fit-tabs" role="tablist" aria-label="Force domains">' +
+      '<button class="chip-btn' + (filter === 'all' ? ' active' : '') + '" data-ff="all">All ' + myUnits.length + '</button>' +
+      DOMAINS.map(([d, lbl]) => '<button class="chip-btn' + (filter === d ? ' active' : '') + '" data-ff="' + d + '">' + lbl + ' ' + countOf(d) + '</button>').join('') +
     '</div>' +
-    (state.forcesFilter === 'air' ? airLineupHtml(engine, state, myUnits) : '') +
-    (filtered.length === 0
-      ? '<div class="row-sub">No units in this branch yet.</div>'
-      : filtered.map((u) => {
-          const loc = provById[u.locationId]?.n || u.locationId;
-          const eta = unitEtaHours(engine, u);
-          return '<div class="row-card">' +
-            '<div class="row-thumb" data-open-stack="' + escHtml(u.locationId + '|' + u.ownerId) + '" data-unit-id="' + escHtml(u.id) + '">' + artFor(engine, u) + '</div>' +
-            '<div class="row-main" data-open-stack="' + escHtml(u.locationId + '|' + u.ownerId) + '" data-unit-id="' + escHtml(u.id) + '">' +
-              '<div class="row-title">' + escHtml((metaOf(engine, u) || {}).displayName || u.name) + '</div>' +
-              '<div class="row-sub">' + escHtml((metaOf(engine, u) || {}).servicedLabel || '') + '</div>' +
-              '<div class="row-sub">' + escHtml(loc) + ' · ' + Math.round(u.hp) + ' HP' + (eta > 0 ? ' · ETA ' + fmtEta(eta) : '') + '</div>' +
-            '</div>' +
-            '<div class="row-actions">' +
-              '<button class="btn primary" data-fmove="' + escHtml(u.id) + '" data-fname="' + escHtml(u.name) + '">Move</button>' +
-            '</div>' +
-          '</div>';
-        }).join(''));
+    (filter === 'air' ? airLineupHtml(engine, state, myUnits) : '') +
+    listHtml;
 
   sheetBody.querySelectorAll('[data-ff]').forEach((b) => {
     b.addEventListener('click', () => { state.forcesFilter = b.dataset.ff; ctx.renderActiveSheet(); });
   });
-  sheetBody.querySelectorAll('[data-fmove]').forEach((b) => {
+  sheetBody.querySelectorAll('[data-jump-unit]').forEach((b) => {
     b.addEventListener('click', () => {
-      ctx.setOrderMode({ kind: 'move', unitId: b.dataset.fmove, unitName: b.dataset.fname });
+      const u = myUnits.find((x) => x.id === b.dataset.jumpUnit);
+      if (!u) return;
+      const xy = unitLocXY(engine, provById, u);
+      if (xy) ctx.focusWorld(xy.x, xy.y, 3.2);
+      ctx.closeSheet();
     });
   });
   ctx.bindOpenStackClicks();
@@ -814,10 +903,12 @@ export function renderForcesSheet(ctx) {
 
 export function renderResearchSheet(ctx) {
   const { engine, state, sheetTitle, sheetSub, sheetBackBtn, sheetBody } = ctx;
-  const rTree = engine.getResearchTree(state.playerNationId);
+  const me = state.playerNationId;
+  const rTree = engine.getResearchTree(me);
   const curDay = engine.clock.getDay();
+  const econ = engine.state.economies[me];
   sheetTitle.textContent = 'Research & Tech';
-  sheetSub.textContent = rTree.unlocked.length + ' unlocked · Day ' + curDay;
+  sheetSub.textContent = rTree.unlocked.length + ' unlocked · ' + rTree.active.length + ' in progress · Day ' + curDay;
   sheetBackBtn.classList.add('hidden');
 
   const cats = Object.keys(CAT_LABELS);
@@ -825,44 +916,51 @@ export function renderResearchSheet(ctx) {
     ? '<div class="sec-title">In Progress</div>' + rTree.active.map((a) => {
         const node = rTree.tree[a.techId];
         const pct = Math.min(99, Math.max(6, Math.round(((a.totalHours - a.hoursRemaining) / Math.max(1, a.totalHours)) * 100)));
-        return '<div class="msg-card"><div class="prog-meta"><span>' + escHtml(node?.name || a.techId) + '</span><span>' + fmtEta(a.hoursRemaining) + '</span></div>' +
+        return '<div class="msg-card"><div class="prog-meta"><span>' + escHtml(node?.name || a.techId) + ' · ' + pct + '%</span><span>' + fmtEta(a.hoursRemaining) + '</span></div>' +
           '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div></div>';
       }).join('')
     : '';
 
-  const nodes = Object.values(rTree.tree).filter((t) => t.category === state.researchCat);
+  const nodes = Object.values(rTree.tree).filter((t) => t.category === state.researchCat)
+    .slice().sort((a, b) => (a.tier || 1) - (b.tier || 1));
 
-  const lv = rTree.platformLevels || engine.state.research[state.playerNationId]?.platformLevels || {};
+  const lv = rTree.platformLevels || engine.state.research[me]?.platformLevels || {};
   const levelStrip = '<div class="pill-row">' + ['air_superiority_fighter', 'stealth_fighter', 'strike_fighter', 'heavy_bomber', 'main_battle_tank', 'mobile_artillery'].map((t) => {
-    const m = metaOf(engine, t, state.playerNationId);
-    return '<span class="tag-pill ' + ((lv[t] || 1) > 1 ? 'gold' : '') + '">' + escHtml(m ? m.shortModel : t) + ' L' + (lv[t] || 1) + '</span>';
+    const m = metaOf(engine, t, me);
+    return '<span class="tag-pill ' + ((lv[t] || 1) > 1 ? 'gold' : '') + '">' + escHtml(m ? m.shortModel : t) + ' Lv.' + (lv[t] || 1) + '</span>';
   }).join('') + '</div>';
 
   sheetBody.innerHTML =
-    doctrinePill(engine, state.playerNationId) +
+    doctrinePill(engine, me) +
     levelStrip +
     activeHtml +
-    '<div class="chip-bar">' +
+    '<div class="chip-bar fit-tabs" role="tablist" aria-label="Research branches">' +
       cats.map((c) => '<button class="chip-btn' + (state.researchCat === c ? ' active' : '') + '" data-rcat="' + c + '">' + CAT_LABELS[c] + '</button>').join('') +
     '</div>' +
+    (nodes.length === 0 ? '<div class="row-sub">No research nodes in this branch.</div>' : '') +
     nodes.map((t) => {
       const unlocked = rTree.unlocked.includes(t.id);
-      const inProg = rTree.active.some((a) => a.techId === t.id);
+      const prog = rTree.active.find((a) => a.techId === t.id);
       const dayLocked = (t.minDay || 1) > curDay;
-      const action = unlocked
-        ? '<span class="tag-pill ally">Unlocked</span>'
-        : inProg
-        ? '<span class="tag-pill blue">Active</span>'
-        : dayLocked
-        ? '<span class="tag-pill">Day ' + t.minDay + '</span>'
-        : '<button class="btn primary" data-start-res="' + escHtml(t.id) + '">Research</button>';
-      return '<div class="row-card">' +
-        '<div class="row-thumb">' + researchArt(engine, t, state.playerNationId) + '</div>' +
+      const plat = TECH_PLATFORM[t.id];
+      const platLvl = plat ? (lv[plat] || 1) : 0;
+      const dotCls = unlocked ? ' done' : prog ? ' active' : '';
+      let action;
+      if (unlocked) action = '<span class="tag-pill ally">Unlocked</span>';
+      else if (prog) {
+        const pct = Math.min(99, Math.max(6, Math.round(((prog.totalHours - prog.hoursRemaining) / Math.max(1, prog.totalHours)) * 100)));
+        action = '<span class="tag-pill blue">Active ' + pct + '%</span><div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>';
+      } else if (dayLocked) action = '<span class="tag-pill">Day ' + t.minDay + '</span>';
+      else action = '<button class="btn primary" data-start-res="' + escHtml(t.id) + '">Research</button>';
+      return '<div class="row-card tech-row" data-tech-row="' + escHtml(t.id) + '">' +
+        '<div class="tier-rail" aria-hidden="true"><span class="tier-dot' + dotCls + '"></span><span class="tier-line"></span></div>' +
+        '<div class="row-thumb">' + researchArt(engine, t, me) + '</div>' +
         '<div class="row-main">' +
-          '<div class="row-title">' + escHtml(researchName(engine, t, state.playerNationId)) + '</div>' +
-          '<div class="row-sub">Tier ' + (t.tier || 1) + ' · ' + (t.hours || 0) + 'h · ' + fmtCost(t.cost) + '</div>' +
+          '<div class="row-title">' + escHtml(researchName(engine, t, me)) + (platLvl > 1 ? '<span class="lvl-badge">Lv.' + platLvl + '</span>' : '') + '</div>' +
+          '<div class="tech-tier-lbl">Tier ' + (t.tier || 1) + ' · ' + (t.hours || 0) + 'h</div>' +
+          '<div class="tech-cost-pills">' + costPillsHtml(t.cost, econ) + '</div>' +
         '</div>' +
-        '<div class="row-actions">' + action + '</div>' +
+        '<div class="tech-side">' + action + '</div>' +
       '</div>';
     }).join('');
 
@@ -871,12 +969,13 @@ export function renderResearchSheet(ctx) {
   });
   sheetBody.querySelectorAll('[data-start-res]').forEach((b) => {
     b.addEventListener('click', () => {
-      const res = engine.startResearch(state.playerNationId, b.dataset.startRes);
+      const res = engine.startResearch(me, b.dataset.startRes);
       ctx.showToast(res.ok ? 'Research started' : (res.error || 'Cannot start research'), !res.ok);
       ctx.refreshAll(); ctx.saveGame();
     });
   });
 }
+
 
 
 function sparkline(hist, w = 320, h = 54) {
@@ -921,46 +1020,71 @@ export function renderCitiesSheet(ctx) {
     if (pObj) ctx.showSelection({ level: 'city', country: cObj, obj: pObj });
   }
 
+  const CITY_FILTERS = [['all', 'All'], ['homeland', 'Homeland'], ['occupied', 'Occupied'], ['building', 'Building'], ['idle', 'Idle']];
+  const cf = state.citiesPanelFilter || 'all';
+  const info = myCities.map((c) => {
+    const bJobs = bQueue.filter((j) => j.cityId === c.id);
+    const pJobs = pQueues[c.id] || [];
+    const annexing = c.annexationHoursRemaining > 0;
+    const occ = Boolean(c.isOccupied && !c.isAnnexed);
+    const busy = bJobs.length > 0 || pJobs.length > 0 || annexing;
+    return { c, bJobs, pJobs, annexing, occ, busy };
+  });
+  const match = (x) => cf === 'all' ? true
+    : cf === 'homeland' ? !x.occ
+    : cf === 'occupied' ? x.occ
+    : cf === 'building' ? x.busy
+    : !x.busy && !x.occ;
+  const shown = info.filter(match);
+  const countFor = (id) => info.filter((x) => { const save = cf; return id === 'all' ? true : id === 'homeland' ? !x.occ : id === 'occupied' ? x.occ : id === 'building' ? x.busy : !x.busy && !x.occ; }).length;
+
   sheetBody.innerHTML =
+    '<div class="chip-bar fit-tabs city-filter-bar" role="tablist" aria-label="City filters">' +
+      CITY_FILTERS.map(([id, lbl]) => '<button class="chip-btn' + (cf === id ? ' active' : '') + '" data-city-filter="' + id + '" aria-pressed="' + (cf === id) + '">' + lbl + '</button>').join('') +
+    '</div>' +
+    (shown.length === 0 ? '<div class="row-sub">No cities match this filter.</div>' : '') +
     '<div class="card-list">' +
-    myCities.map((c) => {
+    shown.map(({ c, bJobs, pJobs, annexing, occ }) => {
       const prov = engine.state.provinces[c.provinceId];
-      const occ = Boolean(c.isOccupied && !c.isAnnexed);
-      const bJobs = bQueue.filter((j) => j.cityId === c.id);
-      const pJobs = pQueues[c.id] || [];
-      const bd = engine.getCityEconomyBreakdown(c.id);
-      const topYields = bd ? Object.entries(bd.daily).filter(([, v]) => v > 0).slice(0, 3).map(([k, v]) => k.slice(0, 3).toUpperCase() + ' +' + fmtNum(v)).join(' · ') : '';
+      const bd = engine.getCityEconomyBreakdown ? engine.getCityEconomyBreakdown(c.id) : null;
+      const yields = bd ? RES_META.filter((r) => (bd.daily[r.key] || 0) > 0).slice(0, 4).map((r) =>
+        '<span class="yield-chip">' + SVG[r.key] + r.abbr + ' <b>+' + fmtNum(bd.daily[r.key]) + '</b></span>').join('') : '';
       const ab = c.buildings?.airbase || 0;
       const ai = c.buildings?.armsIndustry || 0;
       const nb = c.buildings?.navalBase || 0;
       return '<div class="city-card">' +
         '<div class="city-card-head">' +
-          '<div>' +
+          '<div class="city-card-main">' +
             '<div class="row-title">' + escHtml(c.name) +
               (c.isCapital ? '<span class="tag-pill gold">Capital</span>' : '') +
               (occ ? '<span class="tag-pill red">Occupied</span>' : '<span class="tag-pill ally">Homeland</span>') +
             '</div>' +
-            '<div class="row-sub">' + escHtml(terrainLabel(prov?.terrain)) + ' · Morale ' + Math.round(c.morale || 75) + '%' + (topYields ? ' · ' + escHtml(topYields) : '') + '</div>' +
+            '<div class="city-meta-line">' + escHtml(terrainLabel(prov?.terrain)) + ' · Morale ' + Math.round(c.morale || 75) + '%</div>' +
+            (yields ? '<div class="city-yields">' + yields + '</div>' : '') +
           '</div>' +
-          '<button class="btn sm" data-city-jump="' + escHtml(c.id) + '">Jump</button>' +
+          '<button class="btn sm" data-city-jump="' + escHtml(c.id) + '" aria-label="Jump to ' + escHtml(c.name) + '">' + UI_SVG.jump + '</button>' +
         '</div>' +
         '<div class="city-queues">' +
           '<span class="tag-pill">Airbase L' + ab + '</span>' +
           '<span class="tag-pill">Industry L' + ai + '</span>' +
           (nb > 0 ? '<span class="tag-pill">Naval L' + nb + '</span>' : '') +
-          bJobs.map((j) => '<span class="tag-pill gold">Build: ' + escHtml(formatBuildingName(j.buildingType)) + ' · ' + Math.ceil(j.hoursRemaining) + 'h</span>').join('') +
-          pJobs.map((j) => '<span class="tag-pill blue">Mob: ' + escHtml(cardTitleOf(metaOf(engine, j.unitType, me), j.unitType)) + ' · ' + Math.ceil(j.hoursRemaining) + 'h</span>').join('') +
-          (c.annexationHoursRemaining > 0 ? '<span class="tag-pill red">Annexing · ' + Math.ceil(c.annexationHoursRemaining) + 'h</span>' : '') +
+          (bJobs.length ? '<span class="q-badge build">Build ×' + bJobs.length + ' · ' + Math.ceil(Math.min(...bJobs.map((j) => j.hoursRemaining))) + 'h</span>' : '') +
+          (pJobs.length ? '<span class="q-badge mob">Mobilize ×' + pJobs.length + ' · ' + Math.ceil(pJobs[0].hoursRemaining) + 'h</span>' : '') +
+          (annexing ? '<span class="q-badge annex">Annexing · ' + Math.ceil(c.annexationHoursRemaining) + 'h</span>' : '') +
+          (!bJobs.length && !pJobs.length && !annexing ? '<span class="tag-pill">Idle</span>' : '') +
         '</div>' +
         '<div class="btn-row">' +
-          '<button class="btn gold sm flex1" data-city-build="' + escHtml(c.id) + '">Build Infrastructure</button>' +
-          '<button class="btn primary sm flex1" data-city-mob="' + escHtml(c.id) + '"' + (occ ? ' disabled' : '') + '>Mobilize Units</button>' +
-          (occ && !(c.annexationHoursRemaining > 0) ? '<button class="btn danger sm" data-city-annex="' + escHtml(c.id) + '">Annex</button>' : '') +
+          '<button class="btn gold flex1" data-city-build="' + escHtml(c.id) + '">' + UI_SVG.infra + ' Build</button>' +
+          '<button class="btn primary flex1" data-city-mob="' + escHtml(c.id) + '"' + (occ ? ' disabled' : '') + '>' + UI_SVG.mobilize + ' Mobilize</button>' +
+          (occ && !annexing ? '<button class="btn danger" data-city-annex="' + escHtml(c.id) + '">Annex</button>' : '') +
         '</div>' +
       '</div>';
     }).join('') +
     '</div>';
 
+  sheetBody.querySelectorAll('[data-city-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.citiesPanelFilter = btn.dataset.cityFilter; ctx.renderActiveSheet(); });
+  });
   sheetBody.querySelectorAll('[data-city-jump]').forEach((b) => {
     b.addEventListener('click', () => {
       const c = engine.state.cities[b.dataset.cityJump];
@@ -1003,7 +1127,7 @@ export function renderMarketSheet(ctx) {
   sheetBackBtn.classList.add('hidden');
 
   const subBar =
-    '<div class="chip-bar">' +
+    '<div class="chip-bar fit-tabs">' +
       '<button class="chip-btn' + (sub === 'market' ? ' active' : '') + '" data-mk-sub="market">Global Market</button>' +
       '<button class="chip-btn' + (sub === 'trades' ? ' active' : '') + '" data-mk-sub="trades">Direct Trades</button>' +
     '</div>';
@@ -1034,6 +1158,9 @@ export function renderMarketSheet(ctx) {
           '<button class="btn primary flex1" id="mSellBtn">Sell ' + fmtNum(amt) + ' · $' + fmtNum(sellRev) + '</button>' +
         '</div>' +
         '<div class="row-sub" style="margin-top:6px">Stock: ' + fmtNum(econ.resources[sel] || 0) + ' · Treasury: $' + fmtNum(econ.resources.money || 0) + '</div>' +
+        '<div class="market-driver">' + SVG.sword + '<span>War-pressure driver: <b>' + plural(wp.totalWars, 'active war') + '</b>' +
+          (wp.priceModPct !== undefined ? ' · prices ' + (wp.priceModPct >= 0 ? '+' : '') + Number(wp.priceModPct).toFixed(1) + '%' : '') +
+          ' · fee ' + mk.feePct + '%</span></div>' +
       '</div>' +
       '<div class="sec-title">Commodity Exchange</div>' +
       '<div class="card-list">' +
@@ -1082,8 +1209,8 @@ export function renderMarketSheet(ctx) {
         '<button class="btn gold sm" id="toggleTradeCompBtn">' + (state.tradeComposerOpen ? 'Close' : '+ New Trade Offer') + '</button>' +
       '</div>' +
       (state.tradeComposerOpen
-        ? '<div class="composer-box">' +
-            '<div class="composer-title">Create Direct Trade Offer</div>' +
+        ? '<div class="composer-box trade-builder">' +
+            '<div class="composer-title">Direct Trade Offer Builder</div>' +
             '<div class="field-stack">' +
               '<select id="tradePartnerSel" class="field-select">' +
                 nations.map((n) => '<option value="' + n.id + '"' + (n.id === partner ? ' selected' : '') + '>' + escHtml(n.name) + ' (' + n.id + ') · ' + escHtml(engine.getRelation(me, n.id)) + '</option>').join('') +
@@ -1156,7 +1283,7 @@ export function renderDiploSheet(ctx) {
   sheetBackBtn.classList.add('hidden');
 
   const tabBar =
-    '<div class="chip-bar">' +
+    '<div class="chip-bar fit-tabs diplo-tabs" role="tablist" aria-label="Diplomacy sections">' +
     DIPLO_TABS.map(([id, lbl]) =>
       '<button class="chip-btn' + (sub === id ? ' active' : '') + '" data-diplo-tab="' + id + '">' + lbl + '</button>'
     ).join('') +
@@ -1167,8 +1294,13 @@ export function renderDiploSheet(ctx) {
     sheetSub.textContent = 'Relations, Right of Way, Trade & War Declarations';
     const q = (state.nationsSearch || '').trim().toLowerCase();
     const priority = ['RUS', 'CHN', 'IND', 'IRN', 'UKR', 'GBR', 'FRA', 'DEU', 'JPN', 'KOR', 'PRK', 'ISR', 'SAU', 'TUR', 'BRA', 'CAN', 'MEX', 'POL', 'TWN', 'CUB'];
+    const nf = state.nationsFilter || 'all';
+    const isMajor = (n) => Boolean(n.isSuperpower || n.isSupportivePower || priority.includes(n.id));
     const allNations = Object.values(engine.state.nations)
       .filter((n) => n.id !== me && (!q || n.name.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)))
+      .filter((n) => nf === 'wars' ? engine.getRelation(me, n.id) === 'war'
+        : nf === 'allies' ? engine.getRelation(me, n.id) === 'coalition'
+        : nf === 'major' ? isMajor(n) : true)
       .sort((a, b) => {
         const ra = engine.getRelation(me, a.id) === 'war' ? -2 : (priority.includes(a.id) ? -1 : 0);
         const rb = engine.getRelation(me, b.id) === 'war' ? -2 : (priority.includes(b.id) ? -1 : 0);
@@ -1184,12 +1316,17 @@ export function renderDiploSheet(ctx) {
       '<div class="field-stack">' +
         '<input id="nationsSearchInp" class="field-input" type="search" placeholder="Search nation by name or code (e.g. Germany, JPN)…" value="' + escHtml(state.nationsSearch || '') + '">' +
       '</div>' +
+      '<div class="chip-bar fit-tabs nation-filter-bar" role="tablist" aria-label="Nation filters">' +
+        [['all', 'All'], ['wars', 'Wars'], ['allies', 'Allies'], ['major', 'Major']].map(([id, lbl]) =>
+          '<button class="chip-btn' + (nf === id ? ' active' : '') + '" data-nation-filter="' + id + '">' + lbl + '</button>').join('') +
+      '</div>' +
       (peaceOffers.length
         ? '<div class="sec-title">Incoming Peace Offers</div>' + peaceOffers.map((o) =>
             '<div class="msg-card" style="margin-bottom:6px"><div class="row-title">Peace Proposal from ' + escHtml(o.fromId) + '</div>' +
             '<div class="btn-row"><button class="btn ally sm flex1" data-acc-peace="' + escHtml(o.fromId) + '">Accept Peace</button><button class="btn danger sm flex1" data-rej-peace="' + escHtml(o.fromId) + '">Reject</button></div></div>'
           ).join('')
         : '') +
+      (allNations.length === 0 ? '<div class="row-sub">No nations match this search or filter.</div>' : '') +
       '<div class="card-list">' +
       allNations.map((n) => {
         const rel = engine.getRelation(me, n.id);
@@ -1203,15 +1340,15 @@ export function renderDiploSheet(ctx) {
             '</div>' +
             '<span class="tag-pill ' + relCls + '">' + relLbl + '</span>' +
           '</div>' +
-          '<div class="btn-row">' +
-            '<button class="btn sm" data-dip-msg="' + n.id + '">Message</button>' +
-            (rel !== 'war' ? '<button class="btn sm" data-dip-trade="' + n.id + '">Trade</button>' : '') +
-            (rel !== 'war' && rel !== 'coalition'
-              ? '<button class="btn sm' + (rel === 'right_of_way' ? ' primary' : '') + '" data-dip-row="' + n.id + '" data-row-on="' + (rel === 'right_of_way' ? '0' : '1') + '">' + (rel === 'right_of_way' ? 'Revoke Map' : 'Share Map') + '</button>'
-              : '') +
+          '<div class="dip-tiles">' +
             (rel === 'war'
-              ? '<button class="btn ally sm" data-dip-peace="' + n.id + '">Offer Peace</button>'
-              : '<button class="btn danger sm" data-dip-war="' + n.id + '">Declare War</button>') +
+              ? '<button class="dip-tile t-peace" data-dip-peace="' + n.id + '">' + UI_SVG.peace + '<span>Peace</span></button>'
+              : '<button class="dip-tile t-war" data-dip-war="' + n.id + '">' + SVG.sword + '<span>War</span></button>') +
+            (rel !== 'war' && rel !== 'coalition'
+              ? '<button class="dip-tile t-row' + (rel === 'right_of_way' ? ' on' : '') + '" data-dip-row="' + n.id + '" data-row-on="' + (rel === 'right_of_way' ? '0' : '1') + '">' + UI_SVG.row + '<span>' + (rel === 'right_of_way' ? 'Revoke RoW' : 'Right of Way') + '</span></button>'
+              : '') +
+            (rel !== 'war' ? '<button class="dip-tile t-trade" data-dip-trade="' + n.id + '">' + UI_SVG.trade + '<span>Trade</span></button>' : '') +
+            '<button class="dip-tile" data-dip-msg="' + n.id + '">' + UI_SVG.message + '<span>Message</span></button>' +
           '</div>' +
         '</div>';
       }).join('') +
@@ -1219,7 +1356,13 @@ export function renderDiploSheet(ctx) {
 
     sheetBody.querySelector('#nationsSearchInp')?.addEventListener('input', (e) => {
       state.nationsSearch = e.target.value;
+      const pos = e.target.selectionStart;
       ctx.renderActiveSheet();
+      const again = sheetBody.querySelector('#nationsSearchInp');
+      if (again) { again.focus({ preventScroll: true }); try { again.setSelectionRange(pos, pos); } catch (_) {} }
+    });
+    sheetBody.querySelectorAll('[data-nation-filter]').forEach((b) => {
+      b.addEventListener('click', () => { state.nationsFilter = b.dataset.nationFilter; ctx.renderActiveSheet(); });
     });
     sheetBody.querySelectorAll('[data-dip-msg]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -1301,7 +1444,29 @@ export function renderDiploSheet(ctx) {
             '<div><div class="cb-name">' + escHtml(myCoal.name) + ' (' + escHtml(myCoal.shortName) + ')</div>' +
             '<div class="cb-sub">Leader: ' + escHtml(myCoal.leaderId) + ' · ' + plural(myCoal.members.length, 'member') + ' · Reserve $' + fmtNum(myCoal.reserve?.money || 0) + '</div></div>' +
             '<button class="btn danger sm" id="leaveCoalBtn">Leave</button>' +
-          '</div>'
+          '</div>' +
+          (() => {
+            const resv = myCoal.reserve?.money || 0;
+            const pct = Math.max(3, Math.min(100, Math.round((resv / 50000) * 100)));
+            return '<div class="reserve-bar"><div class="prog-meta"><span>Coalition Debt Reserve</span><span>$' + fmtNum(resv) + ' · 10% daily member contribution</span></div>' +
+              '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div></div>';
+          })() +
+          (() => {
+            const apps = Object.values(myCoal.pendingApplications || {});
+            if (!apps.length) return '';
+            const isLeader = myCoal.leaderId === me;
+            return '<div class="sec-title">Pending Applications (' + apps.length + ')</div><div class="coal-votes">' + apps.map((ap) => {
+              const votes = ap.votes || {};
+              const yes = Object.values(votes).filter(Boolean).length;
+              const voted = votes[me] !== undefined;
+              return '<div class="coal-vote-row"><div class="row-main"><div class="row-title">' + escHtml(engine.state.nations[ap.applicantId]?.name || ap.applicantId) + '</div>' +
+                '<div class="row-sub">Applied Day ' + (ap.appliedDay || 1) + ' · ' + yes + ' approve · ' + (ap.leaderApproved ? 'Leader approved' : 'Awaiting leader') + (voted ? ' · Your vote: ' + (votes[me] ? 'Approve' : 'Reject') : '') + '</div></div>' +
+                '<div class="coal-vote-actions">' +
+                  (isLeader && !ap.leaderApproved ? '<button class="btn gold" data-coal-approve="' + escHtml(ap.applicantId) + '">Approve</button>' : '') +
+                  (!voted ? '<button class="btn ally" data-coal-vote="' + escHtml(ap.applicantId) + '" data-vote-yes="1">Vote Yes</button><button class="btn danger" data-coal-vote="' + escHtml(ap.applicantId) + '" data-vote-yes="0">Vote No</button>' : '') +
+                '</div></div>';
+            }).join('') + '</div>';
+          })()
         : '') +
       '<div class="sec-title">World Coalitions (' + Object.keys(engine.state.coalitions).length + ')</div>' +
       '<div class="card-list">' +
@@ -1345,6 +1510,22 @@ export function renderDiploSheet(ctx) {
       const res = engine.createCoalition(me, { name, shortName, description });
       ctx.showToast(res.ok ? 'Coalition "' + res.coalition.name + '" founded!' : (res.error || 'Could not create coalition'), !res.ok);
       if (res.ok) { state.coalComposerOpen = false; ctx.refreshAll(); ctx.saveGame(); }
+    });
+    sheetBody.querySelectorAll('[data-coal-vote]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const coalId = engine.state.nations[me]?.coalitionId;
+        const res = engine.castCoalitionVote(coalId, b.dataset.coalVote, me, b.dataset.voteYes === '1');
+        ctx.showToast(res && res.ok === false ? (res.error || 'Vote failed') : 'Vote recorded on ' + b.dataset.coalVote, Boolean(res && res.ok === false));
+        ctx.refreshAll(); ctx.saveGame();
+      });
+    });
+    sheetBody.querySelectorAll('[data-coal-approve]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const coalId = engine.state.nations[me]?.coalitionId;
+        const res = engine.approveCoalitionApplication(coalId, b.dataset.coalApprove, me);
+        ctx.showToast(res && res.ok === false ? (res.error || 'Approval failed') : 'Application approved for ' + b.dataset.coalApprove, Boolean(res && res.ok === false));
+        ctx.refreshAll(); ctx.saveGame();
+      });
     });
     sheetBody.querySelectorAll('[data-apply-coal]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -1498,7 +1679,9 @@ export function renderCommsSheet(ctx) {
   const me = state.playerNationId;
   const filter = state.newsFilter || 'all';
   const allNews = (engine.state.newspaper || []).slice().reverse();
-  const filtered = allNews.filter((n) => {
+  const dayF = state.newsDayFilter || 'all';
+  const days = [...new Set(allNews.map((n) => n.day || 1))].sort((a, b) => b - a).slice(0, 6);
+  const filtered = allNews.filter((n) => dayF === 'all' || String(n.day || 1) === String(dayF)).filter((n) => {
     if (filter === 'all') return true;
     if (filter === 'war') return n.category === 'war';
     if (filter === 'economy') return n.category === 'economy';
@@ -1509,14 +1692,26 @@ export function renderCommsSheet(ctx) {
   sheetSub.textContent = plural(allNews.length, 'published dispatch', 'published dispatches') + ' · Day ' + engine.clock.getDay();
   sheetBackBtn.classList.add('hidden');
 
+  const clk = engine.clock.getSnapshot ? engine.clock.getSnapshot() : { day: engine.clock.getDay(), hour: 0 };
   sheetBody.innerHTML =
-    '<div class="chip-bar">' +
+    '<div class="news-masthead">' +
+      '<div class="nm-kicker">Operation Cold War · Military Wire</div>' +
+      '<div class="nm-title">World Newspaper</div>' +
+      '<div class="nm-sub">Day ' + clk.day + ' · ' + String(clk.hour || 0).padStart(2, '0') + ':00 · ' + plural(allNews.length, 'dispatch', 'dispatches') + '</div>' +
+    '</div>' +
+    '<div class="chip-bar fit-tabs">' +
       [['all', 'All News'], ['world', 'World'], ['economy', 'Economy'], ['war', 'War']].map(([id, lbl]) =>
         '<button class="chip-btn' + (filter === id ? ' active' : '') + '" data-news-f="' + id + '">' + lbl + '</button>'
       ).join('') +
     '</div>' +
+    (days.length > 1
+      ? '<div class="chip-bar' + (days.length > 4 ? ' scroll-cue' : '') + '" aria-label="Day filter">' +
+          '<button class="chip-btn' + (dayF === 'all' ? ' active' : '') + '" data-news-day="all">All Days</button>' +
+          days.map((d) => '<button class="chip-btn' + (String(dayF) === String(d) ? ' active' : '') + '" data-news-day="' + d + '">Day ' + d + '</button>').join('') +
+        '</div>'
+      : '') +
     '<div class="sec-title"><span>Global Press Wire</span>' +
-      '<button class="btn gold sm" id="toggleNewsCompBtn">' + (state.newsComposerOpen ? 'Close Composer' : '+ Write Article') + '</button>' +
+      '<button class="btn gold" id="toggleNewsCompBtn" aria-expanded="' + Boolean(state.newsComposerOpen) + '">' + (state.newsComposerOpen ? 'Close Composer' : '+ Write Article') + '</button>' +
     '</div>' +
     (state.newsComposerOpen
       ? '<div class="composer-box">' +
@@ -1539,18 +1734,22 @@ export function renderCommsSheet(ctx) {
     '<div class="card-list">' +
     (filtered.length === 0
       ? '<div class="row-sub">No articles in this category yet.</div>'
-      : filtered.slice(0, 30).map((n) =>
-          '<div class="msg-card">' +
+      : filtered.slice(0, 30).map((n) => {
+          const breaking = n.severity === 'critical' || n.severity === 'breaking' || (n.category === 'war' && n.severity === 'high' && !n.authorId);
+          return '<div class="msg-card' + (breaking ? ' breaking' : '') + '">' +
             '<div class="msg-head">' +
-              '<span class="tag-pill ' + (n.category === 'war' ? 'red' : n.category === 'economy' ? 'gold' : 'blue') + '">' + escHtml(n.tag || n.category || 'WORLD') + '</span>' +
+              '<span>' + (breaking ? '<span class="breaking-tag">Breaking</span>' : '') + '<span class="tag-pill ' + (n.category === 'war' ? 'red' : n.category === 'economy' ? 'gold' : 'blue') + '">' + escHtml(n.tag || n.category || 'WORLD') + '</span></span>' +
               '<span class="msg-time">' + (n.anonymous ? 'Anonymous · ' : n.authorId ? escHtml(n.authorId) + ' · ' : '') + 'Day ' + (n.day || 1) + ' · ' + String(n.hour || 0).padStart(2, '0') + ':00</span>' +
             '</div>' +
             '<div class="row-title" style="margin-top:5px">' + escHtml(n.headline) + '</div>' +
             '<div class="msg-body">' + escHtml(n.body) + '</div>' +
-          '</div>'
-        ).join('')) +
+          '</div>';
+        }).join('')) +
     '</div>';
 
+  sheetBody.querySelectorAll('[data-news-day]').forEach((b) => {
+    b.addEventListener('click', () => { state.newsDayFilter = b.dataset.newsDay; ctx.renderActiveSheet(); });
+  });
   sheetBody.querySelectorAll('[data-news-f]').forEach((b) => {
     b.addEventListener('click', () => { state.newsFilter = b.dataset.newsF; ctx.renderActiveSheet(); });
   });
@@ -1602,7 +1801,7 @@ export function renderMapSettingsSheet(ctx) {
 
   sheetBody.innerHTML =
     '<div class="sec-title">Map Overlay Mode</div>' +
-    '<div class="btn-row">' +
+    '<div class="seg-switch" role="radiogroup" aria-label="Map overlay">' +
       '<button class="btn flex1' + (state.view === 'political' ? ' gold' : '') + '" id="viewPolBtn">Political</button>' +
       '<button class="btn flex1' + (state.view === 'tactical' ? ' gold' : '') + '" id="viewTacBtn">Tactical</button>' +
       '<button class="btn flex1' + (state.view === 'terrain' ? ' gold' : '') + '" id="viewTerBtn">Terrain</button>' +
@@ -1613,14 +1812,19 @@ export function renderMapSettingsSheet(ctx) {
       '<button class="btn flex1' + (state.layers.cities ? ' primary' : '') + '" id="togCitiesBtn">Cities</button>' +
     '</div>' +
     '<div class="sec-title">Switch Active Nation</div>' +
-    '<div class="btn-row">' +
+    '<div class="nation-grid">' +
       Object.entries(leaderRoster).map(([iso, info]) =>
-        '<button class="btn' + (state.playerNationId === iso ? ' primary' : '') + '" data-sw-nation="' + iso + '">' + iso + ' · ' + escHtml(info.leader) + '</button>'
+        '<button class="btn' + (state.playerNationId === iso ? ' primary' : '') + '" data-sw-nation="' + iso + '" aria-pressed="' + (state.playerNationId === iso) + '">' + UI_SVG.flag + ' ' + iso + ' · ' + escHtml(info.leader) + '</button>'
       ).join('') +
     '</div>' +
+    '<div class="sec-title">Audio &amp; Animation</div>' +
+    '<button class="toggle-row" id="togAudioBtn" data-ui-toggle="audio" aria-pressed="' + readUiPref('audio') + '">' +
+      '<span>' + (readUiPref('audio') ? UI_SVG.audioOn : UI_SVG.audioOff) + ' Audio<span class="tg-sub">Sound effects &amp; alerts</span></span><span class="tg-switch" aria-hidden="true"></span></button>' +
+    '<button class="toggle-row" id="togAnimBtn" data-ui-toggle="anim" aria-pressed="' + readUiPref('anim') + '">' +
+      '<span>' + UI_SVG.anim + ' Animations<span class="tg-sub">UI transitions &amp; motion effects</span></span><span class="tg-switch" aria-hidden="true"></span></button>' +
     '<div class="sec-title">Match Controls</div>' +
     '<div class="btn-row">' +
-      '<button class="btn flex1" id="resetCamBtn">Center Theater</button>' +
+      '<button class="btn flex1" id="resetCamBtn">' + UI_SVG.jump + ' Reset World View</button>' +
       '<button class="btn danger flex1" id="newMatchBtn">Restart Match (Day 1)</button>' +
     '</div>' +
     (state.confirmResetOpen
@@ -1649,6 +1853,13 @@ export function renderMapSettingsSheet(ctx) {
     });
   });
   sheetBody.querySelector('#resetCamBtn')?.addEventListener('click', () => { ctx.resetView(); ctx.closeSheet(); });
+  sheetBody.querySelectorAll('[data-ui-toggle]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const kind = b.dataset.uiToggle;
+      setUiPref(kind, !readUiPref(kind));
+      ctx.renderActiveSheet();
+    });
+  });
   sheetBody.querySelector('#newMatchBtn')?.addEventListener('click', () => {
     state.confirmResetOpen = !state.confirmResetOpen;
     ctx.renderActiveSheet();

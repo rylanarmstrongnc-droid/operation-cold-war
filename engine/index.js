@@ -95,6 +95,7 @@ import {
   doctrineCostFor,
   doctrineTimeFor,
   tickMarketHour,
+  nudgeMarketOnEscalation,
   getMarket,
   buyResource,
   sellResource,
@@ -195,7 +196,8 @@ export class OperationColdWarEngine {
         if (ev.type === 'agent_caught') {
           const on = this.state.nations[ev.ownerId]?.name || ev.ownerId;
           const tn = this.state.nations[ev.targetId]?.name || ev.targetId;
-          publishArticle(this.state, { category: 'intelligence', severity: 'high', headline: 'BREAKING: ' + tn + ' counterintelligence exposes ' + (AGENT_TYPES[ev.agentType]?.name || 'agent') + ' linked to ' + on, body: tn + ' security services detained a covert operative conducting ' + ev.agentType + ' operations. Diplomatic fallout expected.', nationsInvolved: [ev.ownerId, ev.targetId] }, this.clock);
+          const agentLabel = (AGENT_TYPES[ev.agentType]?.name || formatBuildingName(ev.agentType || 'covert')).toLowerCase();
+          publishArticle(this.state, { category: 'intelligence', severity: 'high', headline: 'BREAKING: ' + tn + ' counterintelligence exposes ' + (AGENT_TYPES[ev.agentType]?.name || 'agent') + ' linked to ' + on, body: tn + ' security services detained a covert operative conducting ' + agentLabel + ' operations. Diplomatic fallout expected.', nationsInvolved: [ev.ownerId, ev.targetId] }, this.clock);
         }
       }
 
@@ -480,6 +482,9 @@ export class OperationColdWarEngine {
 
   triggerEscalation(triggerId) {
     const fired = evaluateEscalations(this.state, this.clock, { forceTriggerId: triggerId });
+    if (fired.length > 0) {
+      for (const f of fired) nudgeMarketOnEscalation(this.state, f.triggerId || triggerId);
+    }
     const events = fired.map((e) => ({ type: 'escalation_triggered', ...e }));
     recordEventsToNewspaper(this.state, events, this.clock);
     for (const ev of events) this.emit('escalation_triggered', ev);

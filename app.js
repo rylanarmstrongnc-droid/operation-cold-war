@@ -1,5 +1,5 @@
 // Operation Cold War — Sleek iPhone-First PixiJS 8 Grand-Strategy Game
-import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Assets, TilingSprite, Matrix }
+import { Application, Container, Graphics, Text, TextStyle, Sprite, Texture, Assets, TilingSprite, Matrix, BlurFilter }
   from './vendor/pixi.min.mjs';
 import {
   createEngine,
@@ -48,26 +48,90 @@ const TERRAIN_OVERLAY = {
   marsh: 0x52796f,
 };
 
-// Harmonized muted military-atlas political palette (desaturated so satellite terrain relief shines through)
+// Phase 1: crisp, rich translucent atlas highlight palette (normal blend keeps satellite relief visible)
 const ATLAS_OVERRIDES = {
-  USA: 0x355f8a, RUS: 0x785358, CHN: 0x8c6d4d, CAN: 0x6a7d73, MEX: 0x7b8864,
-  BRA: 0x5d7a60, GRL: 0x798996, IND: 0x8d7658, GBR: 0x5a6e84, FRA: 0x4d6b85,
-  DEU: 0x6b736d, IRN: 0x825856, UKR: 0x6c8260, AUS: 0x8a7a61, JPN: 0x7c6570,
-  KOR: 0x58768c, PRK: 0x7a5552, TUR: 0x856a5d, SAU: 0x8a7e5c, EGY: 0x88795b,
-  POL: 0x647885, ITA: 0x647d6c, ESP: 0x877459, ISR: 0x4e718c, PAK: 0x617a67,
-  IDN: 0x7d6c58, ARG: 0x667b87, ZAF: 0x6f7c61, NGA: 0x5d7964, KAZ: 0x7b7862,
+  USA: 0x2f6fe0, RUS: 0xc23b4a, CHN: 0xe0a526, CAN: 0x22b3a6, MEX: 0xd9557f,
+  BRA: 0x1fb56a, GRL: 0x9fb3c8, IND: 0xf07d1e, GBR: 0x4b4fd6, FRA: 0x5b6ee1,
+  DEU: 0xc9a45c, IRN: 0xd4653a, UKR: 0xf2d43c, AUS: 0xc77fd0, JPN: 0xe0557a,
+  KOR: 0x3fa9f5, PRK: 0x8e4a6b, TUR: 0xb5654a, SAU: 0x9ccc4a, EGY: 0xe3c46a,
+  POL: 0xe0607e, ITA: 0x55c28a, ESP: 0xf0a24a, ISR: 0x2fd0e6, PAK: 0x3fbf8f,
+  IDN: 0xc86fd6, ARG: 0x6fb7e8, ZAF: 0xd98a3d, NGA: 0x7ccf5a, KAZ: 0x6fc3d8,
 };
+// Harmonized accent wheel for the remaining nations (vivid but tasteful)
 const ATLAS_SWATCHES = [
-  0x5e7485, 0x6b7d68, 0x85755c, 0x7a6368, 0x667a7d,
-  0x7e7663, 0x6b6f82, 0x7c6b5c, 0x5f7970, 0x826a63,
-  0x6d7962, 0x737082,
+  0xe58fb1, 0x8f7fe0, 0x4fc3b0, 0xe8b85a, 0x7fb3e8, 0xd97a6a,
+  0xa8cc62, 0xc98fd8, 0x5fc0e0, 0xe09a72, 0x9aa8e6, 0x6fbf7a,
+  0xd8c26a, 0xb07fc0, 0x62a8c8, 0xe07fa0, 0x88b868, 0xc0a070,
 ];
-function atlasColorOf(iso) {
-  if (ATLAS_OVERRIDES[iso]) return ATLAS_OVERRIDES[iso];
+function hashIso(iso) {
   let h = 2166136261;
   const s = String(iso || 'XXX');
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return ATLAS_SWATCHES[(h >>> 0) % ATLAS_SWATCHES.length];
+  return h >>> 0;
+}
+// Filled at startup by buildAtlasPalette(): deterministic greedy coloring with neighbor-hue separation
+let ATLAS_ASSIGNED = null;
+function atlasColorOf(iso) {
+  if (ATLAS_ASSIGNED && ATLAS_ASSIGNED[iso] !== undefined) return ATLAS_ASSIGNED[iso];
+  if (ATLAS_OVERRIDES[iso]) return ATLAS_OVERRIDES[iso];
+  return ATLAS_SWATCHES[hashIso(iso) % ATLAS_SWATCHES.length];
+}
+function rgbHueSat(c) {
+  const r = ((c >> 16) & 255) / 255, g = ((c >> 8) & 255) / 255, b = (c & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d > 1e-6) {
+    if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  const l = (mx + mn) / 2;
+  const sat = d < 1e-6 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  return [h, sat, l];
+}
+function hueDist(a, b) {
+  const [h1, s1, l1] = rgbHueSat(a), [h2, s2, l2] = rgbHueSat(b);
+  let dh = Math.abs(h1 - h2); if (dh > 180) dh = 360 - dh;
+  // low-saturation colors are treated as similar to everything (avoid muddy neighbours)
+  const satPen = Math.min(s1, s2) < 0.25 ? 0.5 : 1;
+  return (dh / 180) * satPen + Math.abs(l1 - l2) * 0.6;
+}
+function lightenHex(c, f) {
+  let r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+  r += (255 - r) * f; g += (255 - g) * f; b += (255 - b) * f;
+  return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
+}
+function buildAtlasPalette(countries, provinces, landAdj) {
+  const byProv = {};
+  for (const p of provinces) byProv[p.id] = p.c;
+  const adj = {};
+  for (const c of countries) adj[c.c] = new Set();
+  for (const p of provinces) {
+    for (const n of landAdj[p.id] || []) {
+      const a = p.c, b = byProv[n];
+      if (a && b && a !== b && adj[a] && adj[b]) { adj[a].add(b); adj[b].add(a); }
+    }
+  }
+  const assigned = {};
+  // curated majors first (fixed hues), then remaining by neighbour count (most constrained first)
+  for (const c of countries) if (ATLAS_OVERRIDES[c.c]) assigned[c.c] = ATLAS_OVERRIDES[c.c];
+  const rest = countries.filter((c) => !ATLAS_OVERRIDES[c.c])
+    .sort((a, b) => (adj[b.c].size - adj[a.c].size) || (b.a || 0) - (a.a || 0) || (a.c < b.c ? -1 : 1));
+  for (const c of rest) {
+    const nb = [...adj[c.c]].map((n) => assigned[n]).filter((v) => v !== undefined);
+    const h0 = hashIso(c.c);
+    let best = null, bestScore = -1;
+    for (let k = 0; k < ATLAS_SWATCHES.length; k++) {
+      const col = ATLAS_SWATCHES[(h0 + k * 7) % ATLAS_SWATCHES.length];
+      let minD = 9;
+      for (const o of nb) minD = Math.min(minD, hueDist(col, o));
+      const score = minD - k * 0.0005;
+      if (score > bestScore) { bestScore = score; best = col; }
+      if (minD > 0.42) { best = col; break; }
+    }
+    assigned[c.c] = best;
+  }
+  ATLAS_ASSIGNED = assigned;
+  return assigned;
 }
 
 const MAJOR_VISIBLE_CAPITALS = new Set([
@@ -194,15 +258,31 @@ function texDeep() {
   return c;
 }
 function texUrban() {
-  const S = 64, c = makeCanvas(S), g = c.getContext('2d'), r = rng(71);
-  for (let y = 0; y < S; y += 8) for (let x = 0; x < S; x += 8) {
-    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.20)';
-    g.fillRect(x + 1.5, y + 1.5, 5, 5);
+  // Soft organic city fabric: rotated micro-blocks with feathered edges (no harsh square mesh)
+  const S = 96, c = makeCanvas(S), g = c.getContext('2d'), r = rng(71);
+  for (let i = 0; i < 150; i++) {
+    const x = r() * S, y = r() * S;
+    const w = 3 + r() * 5, h = 2.5 + r() * 4.5;
+    const rot = (r() - 0.5) * 0.9 + (r() > 0.5 ? 0 : Math.PI / 2) * 0.35;
+    const light = r() > 0.48;
+    wrapped(S, x, y, (px, py) => {
+      g.save();
+      g.translate(px, py);
+      g.rotate(rot);
+      g.fillStyle = light ? 'rgba(226,238,250,0.13)' : 'rgba(4,10,18,0.20)';
+      g.beginPath();
+      if (g.roundRect) g.roundRect(-w / 2, -h / 2, w, h, 1.2); else g.rect(-w / 2, -h / 2, w, h);
+      g.fill();
+      g.restore();
+    });
   }
-  g.strokeStyle = 'rgba(255,255,255,0.34)'; g.lineWidth = 1;
-  for (let k = 0; k <= S; k += 8) {
-    g.beginPath(); g.moveTo(k + 0.5, 0); g.lineTo(k + 0.5, S); g.stroke();
-    g.beginPath(); g.moveTo(0, k + 0.5); g.lineTo(S, k + 0.5); g.stroke();
+  // faint warm window lights
+  for (let i = 0; i < 40; i++) {
+    const x = r() * S, y = r() * S;
+    wrapped(S, x, y, (px, py) => {
+      g.fillStyle = 'rgba(255,226,170,0.16)';
+      g.fillRect(px, py, 1.1, 1.1);
+    });
   }
   return c;
 }
@@ -379,6 +459,7 @@ async function main() {
   for (const p of provinces) provById[p.id] = p;
   const zoneById = {};
   for (const z of zones) zoneById[z.id] = z;
+  buildAtlasPalette(countries, provinces, engine.graph?.landAdj || {});
 
   const TX = {
     mountains: tileTexture(texMountains()),
@@ -389,6 +470,8 @@ async function main() {
     deep_ocean: tileTexture(texDeep()),
     urban: tileTexture(texUrban()),
   };
+
+  const anchorCache = {};
 
   // ---------- scene graph ----------
   const world = new Container();
@@ -457,6 +540,25 @@ async function main() {
       }
     }
   }
+  // Fill polygons honouring interior rings (island holes). Without cut(), Pixi fills holes,
+  // which double-darkened isolated island shelves such as the Galapagos oval.
+  function tracePolysHoles(g, polys) {
+    for (const poly of polys) {
+      const outer = poly[0];
+      if (!outer || outer.length < 3) continue;
+      const flat = [];
+      for (const [x, y] of outer) flat.push(x, y);
+      g.poly(flat, true);
+      for (let h = 1; h < poly.length; h++) {
+        const ring = poly[h];
+        if (!ring || ring.length < 3) continue;
+        const hf = [];
+        for (const [x, y] of ring) hf.push(x, y);
+        g.poly(hf, true);
+        g.cut();
+      }
+    }
+  }
   function traceOuter(g, polys) {
     for (const poly of polys) {
       const ring = poly[0];
@@ -470,24 +572,27 @@ async function main() {
   gBackdrop.rect(-MAP_W, -MAP_H, MAP_W * 3, MAP_H * 3).fill({ color: 0x091828 });
 
   // Deep naval slate-blue ocean grading (rich military-atlas tone)
-  for (const z of zones) if (z.t === 'deep_ocean') tracePolys(gOceanGrade, z.p);
-  gOceanGrade.fill({ color: 0x0b2238, alpha: 0.48 });
-  for (const z of zones) if (z.t === 'shallow_ocean') tracePolys(gOceanGrade, z.p);
-  gOceanGrade.fill({ color: 0x1b4766, alpha: 0.28 });
+  for (const z of zones) if (z.t === 'deep_ocean') tracePolysHoles(gOceanGrade, z.p);
+  gOceanGrade.fill({ color: 0x0a2036, alpha: 0.50 });
+  for (const z of zones) if (z.t === 'shallow_ocean') tracePolysHoles(gOceanGrade, z.p);
+  gOceanGrade.fill({ color: 0x1d4a6a, alpha: 0.22 });
 
-  for (const z of zones) tracePolys(shallowMask, z.t === 'shallow_ocean' ? z.p : []);
+  for (const z of zones) if (z.t === 'shallow_ocean') tracePolysHoles(shallowMask, z.p);
   shallowMask.fill({ color: 0xffffff });
-  for (const z of zones) tracePolys(deepMask, z.t === 'deep_ocean' ? z.p : []);
+  for (const z of zones) if (z.t === 'deep_ocean') tracePolysHoles(deepMask, z.p);
   deepMask.fill({ color: 0xffffff });
   shallowTex.mask = shallowMask;
   deepTex.mask = deepMask;
-  shallowTex.alpha = 0.42;
-  deepTex.alpha = 0.36;
+  shallowTex.alpha = 0.26;
+  deepTex.alpha = 0.30;
   world.addChild(shallowMask, deepMask);
   shallowMask.alpha = 0.001; deepMask.alpha = 0.001;
 
-  for (const z of zones) if (z.t === 'shallow_ocean') tracePolys(gShallowTint, z.p);
-  gShallowTint.fill({ color: 0x5ab8d8, alpha: 0.09 });
+  // Feathered bathymetric shelf: blurred shallow tint turns the hard shelf step into a soft gradient glow
+  for (const z of zones) if (z.t === 'shallow_ocean') tracePolysHoles(gShallowTint, z.p);
+  gShallowTint.fill({ color: 0x62c4e4, alpha: 0.20 });
+  const shelfBlur = new BlurFilter({ strength: 7, quality: 3, kernelSize: 9 });
+  gShallowTint.filters = [shelfBlur];
 
   // Ultra-faint tactical lat/lon graticule grid (every 15 deg)
   for (let lon = -165; lon <= 165; lon += 15) {
@@ -498,10 +603,10 @@ async function main() {
     const gy = (meta.latTop - lat) * meta.scale;
     if (gy >= 0 && gy <= MAP_H) gGraticule.moveTo(0, gy).lineTo(MAP_W, gy);
   }
-  gGraticule.stroke({ color: 0x7fb8dc, width: 1, alpha: 0.055, pixelLine: true });
+  gGraticule.stroke({ color: 0x7fb8dc, width: 1, alpha: 0.038, pixelLine: true });
 
   for (const z of zones) traceOuter(gZoneLines, z.p);
-  gZoneLines.stroke({ color: 0x8cc8e8, width: 1, alpha: 0.08, pixelLine: true });
+  gZoneLines.stroke({ color: 0x8cc8e8, width: 1, alpha: 0.045, pixelLine: true });
 
   const PATTERN_ALPHA = { mountains: 0.55, forests: 0.5, deserts: 0.45, plains: 0.35 };
   const patternSprites = [];
@@ -538,7 +643,7 @@ async function main() {
     if (state.view === 'political') {
       const fill = atlasColorOf(ownerId);
       const isPlayer = ownerId === state.playerNationId;
-      return { fill, alpha: isPlayer ? 0.56 : 0.46, city: shade(fill, 0.55) };
+      return { fill, alpha: isPlayer ? 0.54 : 0.48, city: shade(fill, 0.55) };
     }
     if (state.view === 'terrain') {
       return { fill: 0x3b4c5e, alpha: 0.35, city: 0x263442 };
@@ -546,8 +651,31 @@ async function main() {
     const st = stanceOf(ownerId);
     if (st === 'neutral') return null;
     const t = TACTICAL[st];
-    return { fill: hex(t.fill), alpha: st === 'you' ? 0.48 : 0.42, city: hex(t.city) };
+    return { fill: hex(t.fill), alpha: st === 'you' ? 0.66 : 0.58, city: hex(t.city) };
   }
+
+  // Terrain classification for the TER overlay. Province data only stores plains/forests/mountains/deserts,
+  // so jungle (tropical forests) and tundra (high-latitude cold plains/forests) are derived visually.
+  function terrainClassOf(p) {
+    const ep = engine.state.provinces[p.id];
+    const t = ep?.terrain || p.t || 'plains';
+    const lat = meta.latTop - (p.y || 0) / meta.scale;
+    if (t === 'forests' && lat > -24 && lat < 23.5) return 'jungle';
+    if ((t === 'plains' || t === 'forests') && lat >= 57) return 'tundra';
+    if (t === 'forests' && lat <= -52) return 'tundra';
+    return t;
+  }
+  const TERRAIN_VIEW_COLORS = {
+    plains: 0x9cc25a,
+    forests: 0x2f8f4e,
+    jungle: 0x14a36b,
+    mountains: 0xa9744a,
+    deserts: 0xecc063,
+    tundra: 0xb9d3de,
+    urban: 0x8d9bb3,
+    marsh: 0x4f9a8c,
+  };
+  const urbanTerrainIds = new Set(districts.map((d) => d.p));
 
   function drawPolitical() {
     gPolitical.clear();
@@ -555,18 +683,19 @@ async function main() {
       gPolitical.blendMode = 'normal';
       const byT = {};
       for (const p of provinces) {
-        const ep = engine.state.provinces[p.id];
-        const t = ep?.terrain || p.t || 'plains';
+        let t = terrainClassOf(p);
+        if (urbanTerrainIds.has(p.id) && t === 'plains' && (p.a || 0) < 900) t = 'urban';
         (byT[t] ||= []).push(p);
       }
       for (const [t, list] of Object.entries(byT)) {
-        const col = TERRAIN_OVERLAY[t] || TERRAIN_OVERLAY.plains;
+        const col = TERRAIN_VIEW_COLORS[t] || TERRAIN_OVERLAY[t] || TERRAIN_VIEW_COLORS.plains;
         for (const p of list) tracePolys(gPolitical, p.p);
-        gPolitical.fill({ color: col, alpha: 0.44 });
+        gPolitical.fill({ color: col, alpha: 0.64 });
       }
       return;
     }
-    gPolitical.blendMode = state.view === 'political' ? 'color' : 'normal';
+    // Normal blend: highlight hue stays true instead of inheriting the satellite's muddy luminance
+    gPolitical.blendMode = 'normal';
     const owners = overlay.provinceOwners || {};
     const byOwner = {};
     for (const p of provinces) {
@@ -590,13 +719,17 @@ async function main() {
 
   function drawCountryBorders() {
     gCountryBorders.clear();
+    // Luminous inner-border rim: wide soft tinted-white halo centred on the frontier, mostly covered outside
+    // by the dark recessed stroke, leaving a bright rim just inside each country's edge.
+    for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
+    gCountryBorders.stroke({ color: 0xf4fbff, width: 6.2, alpha: 0.20, pixelLine: true });
     // Multi-pass war-table international frontier: soft charcoal outer bevel + crisp dark edge + subtle highlight
     for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
-    gCountryBorders.stroke({ color: 0x050b12, width: 3.4, alpha: 0.72, pixelLine: true });
+    gCountryBorders.stroke({ color: 0x050b12, width: 3.2, alpha: 0.70, pixelLine: true });
     for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
-    gCountryBorders.stroke({ color: 0x0b1622, width: 1.6, alpha: 0.94, pixelLine: true });
+    gCountryBorders.stroke({ color: 0x0b1622, width: 1.5, alpha: 0.95, pixelLine: true });
     for (const c of countries) if (c.p) tracePolys(gCountryBorders, c.p);
-    gCountryBorders.stroke({ color: 0xd8e4f0, width: 0.85, alpha: 0.28, pixelLine: true });
+    gCountryBorders.stroke({ color: 0xe6f0fa, width: 0.8, alpha: 0.30, pixelLine: true });
   }
 
   function drawWarFronts() {
@@ -627,7 +760,12 @@ async function main() {
       const p = provById[pid];
       if (p) tracePolys(gWarFronts, p.p);
     }
-    gWarFronts.stroke({ color: 0xe63946, width: 2.2, alpha: 0.55, pixelLine: true });
+    gWarFronts.stroke({ color: 0xff2a3c, width: 6.5, alpha: 0.22, pixelLine: true });
+    for (const pid of frontProvs) {
+      const p = provById[pid];
+      if (p) tracePolys(gWarFronts, p.p);
+    }
+    gWarFronts.stroke({ color: 0xff3b4a, width: 2.4, alpha: 0.95, pixelLine: true });
   }
 
   function drawLakes() {
@@ -642,32 +780,41 @@ async function main() {
 
   function drawCoast() {
     gCoast.clear();
-    // Soft coastal shelf halo + recessed dark coastline bevel + subtle inner shore highlight
+    // Feathered coastal shelf glow (wide translucent passes) + recessed dark coastline bevel + inner shore highlight
+    for (const [w, a] of [[16, 0.045], [11, 0.06], [7, 0.08]]) {
+      for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
+      gCoast.stroke({ color: 0x7fd2f0, width: w, alpha: a, pixelLine: true });
+    }
     for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
-    gCoast.stroke({ color: 0x76c7e6, width: 4.8, alpha: 0.22, pixelLine: true });
+    gCoast.stroke({ color: 0x040e18, width: 2.2, alpha: 0.72, pixelLine: true });
     for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
-    gCoast.stroke({ color: 0x040e18, width: 2.4, alpha: 0.78, pixelLine: true });
-    for (const c of countries) if (c.p) tracePolys(gCoast, c.p);
-    gCoast.stroke({ color: 0x9ad4eb, width: 0.9, alpha: 0.42, pixelLine: true });
+    gCoast.stroke({ color: 0x9ad4eb, width: 0.9, alpha: 0.36, pixelLine: true });
   }
 
-  // Blended dark-slate urban micro-grid districts (built once)
+  // Soft organic urban districts (built once; recoloured per view)
   const urbanTexMatrix = new Matrix();
   function buildUrbanOnce() {
     urbanLayer.removeChildren().forEach((ch) => ch.destroy());
+    urbanTexMatrix.set(0.55, 0, 0, 0.55, 0, 0);
+    const terrainView = state.view === 'terrain';
     for (const d of districts) {
       const c = countryById[d.c];
       if (!c) continue;
+      // feathered outer halo softens the district patch edge
+      const gHalo = new Graphics();
+      tracePolys(gHalo, d.g);
+      gHalo.stroke({ color: terrainView ? 0x8d9bb3 : 0x1a2634, width: 3.2, alpha: terrainView ? 0.30 : 0.16, join: 'round' });
       const gFill = new Graphics();
       tracePolys(gFill, d.g);
-      gFill.fill({ color: 0x1a2634, alpha: 0.34 });
+      if (terrainView) gFill.fill({ color: 0x8d9bb3, alpha: 0.62 });
+      else gFill.fill({ color: 0x1a2634, alpha: 0.30 });
       const gTex = new Graphics();
       tracePolys(gTex, d.g);
-      gTex.fill({ texture: TX.urban, matrix: urbanTexMatrix, alpha: 0.42 });
+      gTex.fill({ texture: TX.urban, matrix: urbanTexMatrix, alpha: 0.55 });
       const gEdge = new Graphics();
       tracePolys(gEdge, d.g);
-      gEdge.stroke({ color: 0x8fa8c2, width: 0.9, alpha: 0.26, pixelLine: true });
-      urbanLayer.addChild(gFill, gTex, gEdge);
+      gEdge.stroke({ color: 0xbfd3e8, width: 0.8, alpha: 0.22, pixelLine: true });
+      urbanLayer.addChild(gHalo, gFill, gTex, gEdge);
     }
   }
 
@@ -921,7 +1068,7 @@ async function main() {
 
         c.addChild(tierFar, tierMid, tierClose, tierFog);
         unitLayer.addChild(c);
-        unitBadges.push({ c, grp, st, friendly, inVision, totalUnits, tierFar, tierMid, tierClose, tierFog });
+        unitBadges.push({ c, grp, st, friendly, inVision, totalUnits, tierFar, tierMid, tierClose, tierFog, tFar, tMid, baseX: grp.x + ox, baseY: grp.y + oy, clusterCount: 0 });
       });
 
       if (list.length > 1) {
@@ -1064,6 +1211,103 @@ async function main() {
   selDetailLabel.visible = false;
   selLabelLayer.addChild(selCountryLabel, selDetailLabel);
 
+  // ---------- Country name watermarks (subtle uppercase tracked atlas labels) ----------
+  const countryLabelLayer = new Container();
+  world.addChildAt(countryLabelLayer, world.getChildIndex(selLabelLayer));
+  const countryLabels = [];
+  {
+    const ownersSeen = new Set(countries.map((c) => c.c));
+    const styleFor = (big) => new TextStyle({
+      fontFamily: 'Georgia, "Times New Roman", serif',
+      fontSize: 30,
+      fontWeight: '700',
+      fill: big ? 'rgba(255,250,236,0.92)' : 'rgba(250,246,234,0.86)',
+      letterSpacing: big ? 5 : 3,
+      stroke: { color: 'rgba(6,12,20,0.85)', width: 4.5, join: 'round' },
+    });
+    const stBig = styleFor(true), stSmall = styleFor(false);
+    for (const c of countries) {
+      if (!ownersSeen.has(c.c) || !c.p || !c.p.length) continue;
+      const area = c.a || 0;
+      if (area < 650) continue; // skip tiny nations (no clutter)
+      const big = area >= 18000;
+      const t = new Text({ text: String(c.n || c.c).toUpperCase(), style: big ? stBig : stSmall });
+      t.anchor.set(0.5);
+      const an = countryAnchor(c);
+      t.position.set(an.x, an.y);
+      t.visible = false;
+      countryLabelLayer.addChild(t);
+      countryLabels.push({ t, c, area, big, an });
+    }
+    countryLabels.sort((a, b) => b.area - a.area);
+  }
+
+  function rectsOverlap(a, b) {
+    return Math.abs(a.x - b.x) < a.hw + b.hw && Math.abs(a.y - b.y) < a.hh + b.hh;
+  }
+  function screenObstacles() {
+    const s = cam.scale;
+    const out = [];
+    for (const b of unitBadges) {
+      if (!b.c.visible) continue;
+      out.push({ x: (b.c.position.x - cam.x) * s, y: (b.c.position.y - cam.y) * s, hw: 20, hh: 14 });
+    }
+    for (const m of cityMarkers) {
+      if (!m.g.visible || !cityLayer.visible) continue;
+      out.push({ x: (m.g.position.x - cam.x) * s, y: (m.g.position.y - cam.y) * s, hw: 8, hh: 8 });
+    }
+    for (const t of [selCountryLabel, selDetailLabel]) {
+      if (!t.visible) continue;
+      out.push({ x: (t.x - cam.x) * s, y: (t.y - cam.y) * s, hw: t.width * s / 2 + 4, hh: t.height * s / 2 + 3 });
+    }
+    return out;
+  }
+
+  function updateCountryLabels(z) {
+    const s = cam.scale;
+    const political = state.view !== 'terrain';
+    // visible from world zoom, fading in; fading out smoothly at close tactical zoom
+    let fade = Math.max(0, Math.min(1, (z - 0.8) / 0.5));
+    fade *= 1 - Math.max(0, Math.min(1, (s - 2.6) / 1.3));
+    countryLabelLayer.visible = state.layers.labels && fade > 0.01;
+    const placed = screenObstacles();
+    const selIso = state.selected && state.selected.country ? state.selected.country.c : null;
+    const W = app.screen.width, H = app.screen.height;
+    for (const L of countryLabels) {
+      let vis = countryLabelLayer.visible && political;
+      if (vis && L.c.c === selIso) vis = false; // selection label already names it
+      if (vis) {
+        const minArea = z < 1.3 ? 5200 : z < 2.2 ? 1900 : 650;
+        if (L.area < minArea) vis = false;
+      }
+      if (vis) {
+        // screen size proportional to country area, clamped
+        let px = Math.max(8.5, Math.min(L.big ? 19 : 14, 6 + Math.sqrt(L.area) / 22));
+        px *= Math.min(1.15, Math.max(0.9, 0.9 + z * 0.05));
+        L.t.scale.set(px / (30 * s));
+        const sx = (L.an.x - cam.x) * s, sy = (L.an.y - cam.y) * s;
+        const hw = L.t.width * s / 2 + 5, hh = px / 2 + 4;
+        // shrink long names that exceed the country's on-screen width
+        const cw = (L.c.w || 0) * s;
+        if (cw > 0 && hw * 2 > cw * 1.05) {
+          const k = (cw * 1.05) / (hw * 2);
+          if (k < 0.62) vis = false;
+          else { L.t.scale.set((px * k) / (30 * s)); }
+        }
+        const hw2 = L.t.width * s / 2 + 5;
+        if (sx < -hw2 || sx > W + hw2 || sy < 90 || sy > H - 60) vis = false;
+        else {
+          const r = { x: sx, y: sy, hw: hw2, hh };
+          for (const p of placed) if (rectsOverlap(r, p)) { vis = false; break; }
+          if (vis) placed.push(r);
+        }
+        L.t.alpha = 0.82 * fade;
+      }
+      L.t.visible = vis;
+    }
+    return placed;
+  }
+
   function cleanPts(pts) {
     if (!pts || pts.length < 2) return pts || [];
     const out = [pts[0]];
@@ -1117,8 +1361,93 @@ async function main() {
     return out;
   }
 
-  const roads = (routeData.roads || []).map((r) => ({ ...r, pts: curvePts(cleanPts(r.pts), r.a + '|' + r.b) }));
-  const lanes = (routeData.lanes || []).map((l, idx) => ({ ...l, pts: curvePts(cleanPts(l.pts), 'lane_' + idx) }));
+  // Some generated roads are grid paths (0.6-unit stair steps) that render as sharp zig-zag corners
+  // (e.g. southern India). Douglas-Peucker removes the staircase, Chaikin rounds the remaining corners.
+  function dpSimplify(pts, tol) {
+    if (pts.length < 3) return pts;
+    const keep = new Uint8Array(pts.length);
+    keep[0] = keep[pts.length - 1] = 1;
+    const stack = [[0, pts.length - 1]];
+    while (stack.length) {
+      const [i0, i1] = stack.pop();
+      const [ax, ay] = pts[i0], [bx, by] = pts[i1];
+      const dx = bx - ax, dy = by - ay;
+      const len = Math.hypot(dx, dy) || 1e-9;
+      let best = -1, bestD = tol;
+      for (let i = i0 + 1; i < i1; i++) {
+        const d = Math.abs((pts[i][0] - ax) * dy - (pts[i][1] - ay) * dx) / len;
+        if (d > bestD) { bestD = d; best = i; }
+      }
+      if (best >= 0) { keep[best] = 1; stack.push([i0, best], [best, i1]); }
+    }
+    return pts.filter((_, i) => keep[i]);
+  }
+  function chaikin(pts, iters) {
+    let cur = pts;
+    for (let k = 0; k < iters; k++) {
+      if (cur.length < 3) break;
+      const out = [cur[0]];
+      for (let i = 0; i < cur.length - 1; i++) {
+        const [x0, y0] = cur[i], [x1, y1] = cur[i + 1];
+        out.push([x0 * 0.75 + x1 * 0.25, y0 * 0.75 + y1 * 0.25]);
+        out.push([x0 * 0.25 + x1 * 0.75, y0 * 0.25 + y1 * 0.75]);
+      }
+      out.push(cur[cur.length - 1]);
+      cur = out;
+    }
+    return cur;
+  }
+  function smoothRoad(pts, seedKey) {
+    const cleaned = cleanPts(pts);
+    if (cleaned.length > 4) return chaikin(dpSimplify(cleaned, 1.1), 3);
+    return curvePts(cleaned, seedKey);
+  }
+  const roads = (routeData.roads || []).map((r) => ({ ...r, pts: smoothRoad(r.pts, r.a + '|' + r.b) }));
+  // Built highways: chain road segments through shared province nodes into continuous polylines,
+  // then round remaining corners with Chaikin so pre-built highway corridors read as smooth curves
+  // instead of sharp kinks where separately-smoothed segments meet (southern India, Crimea).
+  let highwayChains = null;
+  let highwayChainKey = '';
+  function buildHighwayChains(hwSet) {
+    const key = [...hwSet].sort().join(',');
+    if (highwayChains && key === highwayChainKey) return highwayChains;
+    highwayChainKey = key;
+    const idx = [];
+    roads.forEach((r, i) => { if ((hwSet.has(r.a) || hwSet.has(r.b)) && r.pts && r.pts.length >= 2) idx.push(i); });
+    const incident = new Map();
+    const addInc = (node, i) => { if (!incident.has(node)) incident.set(node, []); incident.get(node).push(i); };
+    for (const i of idx) { addInc(roads[i].a, i); if (roads[i].b !== roads[i].a) addInc(roads[i].b, i); }
+    const used = new Set();
+    const chains = [];
+    // Oriented points of road i starting at node
+    const oriented = (i, node) => (roads[i].a === node ? roads[i].pts : roads[i].pts.slice().reverse());
+    const walk = (pts, node) => {
+      for (let guard = 0; guard < 60; guard++) {
+        const inc = incident.get(node) || [];
+        if (inc.length !== 2) return; // endpoint or junction: stop
+        const next = inc.find((j) => !used.has(j));
+        if (next === undefined) return; // loop closed
+        used.add(next);
+        const op = oriented(next, node);
+        for (let k = 1; k < op.length; k++) pts.push(op[k]);
+        node = roads[next].a === node ? roads[next].b : roads[next].a;
+      }
+    };
+    const isThrough = (i) => (incident.get(roads[i].a) || []).length === 2 && (incident.get(roads[i].b) || []).length === 2;
+    const order = idx.slice().sort((i, j) => (isThrough(i) ? 1 : 0) - (isThrough(j) ? 1 : 0));
+    for (const i of order) {
+      if (used.has(i)) continue;
+      used.add(i);
+      const pts = roads[i].pts.map((p) => [p[0], p[1]]);
+      walk(pts, roads[i].b);
+      pts.reverse();
+      walk(pts, roads[i].a);
+      chains.push(chaikin(pts, 3));
+    }
+    highwayChains = chains;
+    return chains;
+  }
+    const lanes = (routeData.lanes || []).map((l, idx) => ({ ...l, pts: curvePts(cleanPts(l.pts), 'lane_' + idx) }));
   const ports = routeData.ports || [];
   const roadsByProv = {};
   roads.forEach((r, i) => {
@@ -1239,13 +1568,13 @@ async function main() {
 
     // Built Military Highways: crisp silver-amber upgraded tactical highway with dashed centerline
     const hw = Math.max(1.8, Math.min(3.2, 1.7 + s * 0.35));
-    for (const r of roads) if (isHwy(r)) tracePts(gHwyCasing, r.pts);
-    gHwyCasing.stroke({ color: 0x1a1408, width: px(hw + 1.9), alpha: 0.88, cap: 'round', join: 'round', miterLimit: 2 });
-    for (const r of roads) if (isHwy(r)) tracePts(gHwyCore, r.pts);
-    gHwyCore.stroke({ color: 0xe3a83b, width: px(hw), alpha: 0.96, cap: 'round', join: 'round', miterLimit: 2 });
-    for (const r of roads) {
-      if (!isHwy(r)) continue;
-      for (const seg of dashPts(r.pts, px(6), px(5))) tracePts(gHwyCenter, seg);
+    const hwyChains = buildHighwayChains(state.highways);
+    for (const pts of hwyChains) tracePts(gHwyCasing, pts);
+    gHwyCasing.stroke({ color: 0x140e05, width: px(hw + 2.2), alpha: 0.90, cap: 'round', join: 'round', miterLimit: 2 });
+    for (const pts of hwyChains) tracePts(gHwyCore, pts);
+    gHwyCore.stroke({ color: 0xe8b04a, width: px(hw), alpha: 0.95, cap: 'round', join: 'round', miterLimit: 2 });
+    for (const pts of hwyChains) {
+      for (const seg of dashPts(pts, px(6), px(5))) tracePts(gHwyCenter, seg);
     }
     gHwyCenter.stroke({ color: 0xfff2c6, width: px(Math.max(0.7, hw * 0.28)), alpha: 0.92, cap: 'round', join: 'round', miterLimit: 2 });
   }
@@ -1404,19 +1733,71 @@ async function main() {
       }
     }
 
+    declutterFarUnits(isFar || (s < 1.8 && s / fitScale() < 2.6), s);
+
     drawRoutes();
     drawMovePaths();
     drawSelection();
     updateSelectionLabels();
-    updateSeaLabels(z);
+    updateSeaLabels(z, updateCountryLabels(z));
   }
-  function updateSeaLabels(z) {
+  // Far-zoom declutter: merge nearby allied stacks into one compact cluster badge (count = sum),
+  // keep the player's own stacks and stacks in active combat fully readable.
+  function declutterFarUnits(isFar, s) {
+    for (const b of unitBadges) {
+      if (b.clusterCount) {
+        b.tFar.text = String(b.totalUnits);
+        b.tMid.text = String(b.totalUnits);
+        b.clusterCount = 0;
+      }
+      b.clusterHidden = false;
+      b.c.position.set(b.baseX, b.baseY);
+    }
+    const isMidCluster = !isFar && s < 1.8;
+    if (!isFar && !isMidCluster) return;
+    // world zoom: cluster allied stacks; regional zoom (<1.8): only merge allied badges that actually overlap
+    const cand = unitBadges.filter((b) => b.c.visible && b.st === 'ally' && !b.grp.units.some((u) => u.status === 'combat'));
+    const used = new Set();
+    const R = isFar ? 30 : 24; // screen px
+    for (let i = 0; i < cand.length; i++) {
+      const a = cand[i];
+      if (used.has(a)) continue;
+      used.add(a);
+      const members = [a];
+      let cx = a.baseX, cy = a.baseY;
+      for (let j = i + 1; j < cand.length; j++) {
+        const b = cand[j];
+        if (used.has(b)) continue;
+        const dx = (b.baseX - cx) * s, dy = (b.baseY - cy) * s;
+        if (Math.hypot(dx, dy) <= R) {
+          used.add(b);
+          members.push(b);
+          cx = members.reduce((t, m) => t + m.baseX, 0) / members.length;
+          cy = members.reduce((t, m) => t + m.baseY, 0) / members.length;
+        }
+      }
+      if (members.length < 2) continue;
+      let total = 0;
+      for (const m of members) total += m.totalUnits;
+      a.c.position.set(cx, cy);
+      a.tFar.text = String(total);
+      a.tMid.text = String(total);
+      a.clusterCount = members.length;
+      a.c.alpha = 1;
+      for (let k = 1; k < members.length; k++) { members[k].c.visible = false; members[k].clusterHidden = true; }
+    }
+    for (const b of unitBadges) {
+      if (b.c.visible && b.st === 'neutral') b.c.alpha = Math.min(b.c.alpha, 0.7);
+    }
+  }
+
+  function updateSeaLabels(z, obstacles) {
     seaLabelLayer.visible = state.layers.labels;
     if (!state.layers.labels) return;
     const s = cam.scale;
-    const placed = [];
+    const placed = obstacles ? obstacles.slice() : screenObstacles();
     for (const t of [selCountryLabel, selDetailLabel]) {
-      if (!t.visible) continue;
+      if (!t.visible || obstacles) continue;
       const sx = (t.x - cam.x) * s, sy = (t.y - cam.y) * s;
       placed.push({ x: sx, y: sy, hw: t.width * s / 2 + 4, hh: t.height * s / 2 + 3 });
     }
@@ -1427,12 +1808,26 @@ async function main() {
       const narrow = app.screen.width < 720 ? (tier === 0 ? 0.55 : 0.8) : 1;
       const px = SEA_PX[tier] * narrow * Math.min(1.25, Math.max(1, 1 + (z - 1) * 0.04));
       S.t.scale.set(px / (30 * s));
+      S.t.alpha = (tier === 0 ? 0.86 : 0.76) * (s > 3.4 ? Math.max(0.45, 1 - (s - 3.4) * 0.12) : 1);
       if (vis) {
         const sx = (S.L.x - cam.x) * s, sy = (S.L.y - cam.y) * s;
         const hw = S.t.width * s / 2 + 6, hh = px / 2 + 4;
         if (sx < -hw || sx > app.screen.width + hw || sy < 95 || sy > app.screen.height - 65) vis = false;
         else for (const p of placed) if (Math.abs(sx - p.x) < hw + p.hw && Math.abs(sy - p.y) < hh + p.hh) { vis = false; break; }
-        if (vis) placed.push({ x: sx, y: sy, hw, hh });
+        // bays / gulfs partly overlapped by a unit badge or city: try small vertical nudges before hiding
+        if (!vis && sx >= -hw && sx <= app.screen.width + hw) {
+          for (const dy of [-(hh + 12), hh + 12, -(hh + 24), hh + 24]) {
+            const ny = sy + dy;
+            if (ny < 95 || ny > app.screen.height - 65) continue;
+            let hit = false;
+            for (const p of placed) if (Math.abs(sx - p.x) < hw + p.hw && Math.abs(ny - p.y) < hh + p.hh) { hit = true; break; }
+            if (!hit) { S.t.position.set(S.L.x, S.L.y + dy / s); vis = z >= minZ; placed.push({ x: sx, y: ny, hw, hh }); break; }
+          }
+        } else if (vis) {
+          S.t.position.set(S.L.x, S.L.y);
+          placed.push({ x: sx, y: sy, hw, hh });
+        }
+        if (!vis) S.t.position.set(S.L.x, S.L.y);
       }
       S.t.visible = vis;
     }
@@ -1619,7 +2014,6 @@ async function main() {
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
     return Math.abs(a / 2);
   }
-  const anchorCache = {};
   function countryAnchor(c) {
     if (anchorCache[c.c]) return anchorCache[c.c];
     let main = null, bestA = -1;
@@ -1903,7 +2297,7 @@ async function main() {
     state.selected = sel;
     drawSelection();
     updateSelectionLabels();
-    updateSeaLabels(cam.scale / fitScale());
+    updateSeaLabels(cam.scale / fitScale(), updateCountryLabels(cam.scale / fitScale()));
     if (sel) openSheet('inspector');
     else if (state.activeTab === 'inspector') closeSheet();
   }
@@ -2022,19 +2416,28 @@ async function main() {
 
   const pointers = new Map();
   let dragStart = null, moved = false, pinchPrev = null;
+  // Touch inertia: track recent pan velocity (screen px / ms) and glide after release
+  let panSamples = [];
+  let inertia = null;
+  let pinching = false;
+  const TAP_SLOP = 8;
+  function stopInertia() { inertia = null; }
   const canvas = app.canvas;
 
   canvas.addEventListener('pointerdown', (e) => {
+    stopInertia();
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       dragStart = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y };
-      moved = false;
+      if (!pinching) moved = false;
       pinchPrev = null;
+      panSamples = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinchPrev = { dist: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
       moved = true;
+      pinching = true;
     }
   });
 
@@ -2043,7 +2446,10 @@ async function main() {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1 && dragStart) {
       const dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
-      if (Math.hypot(dx, dy) > 6) moved = true;
+      if (Math.hypot(dx, dy) > TAP_SLOP) moved = true;
+      const nowT = performance.now();
+      panSamples.push({ x: e.clientX, y: e.clientY, t: nowT });
+      while (panSamples.length > 2 && nowT - panSamples[0].t > 120) panSamples.shift();
       cam.x = dragStart.cx - dx / cam.scale;
       cam.y = dragStart.cy - dy / cam.scale;
       applyCam();
@@ -2070,12 +2476,31 @@ async function main() {
     } else {
       dragStart = null;
     }
-    if (wasSingleTap) handleTap(e.clientX, e.clientY);
+    const wasPinching = pinching;
+    if (pointers.size === 0) pinching = false;
+    if (pointers.size === 0 && moved && !wasPinching && panSamples.length >= 2) {
+      const first = panSamples[0], last = panSamples[panSamples.length - 1];
+      const dt = Math.max(1, last.t - first.t);
+      const idle = performance.now() - last.t;
+      if (idle < 80) {
+        let vx = (last.x - first.x) / dt, vy = (last.y - first.y) / dt;
+        const sp = Math.hypot(vx, vy);
+        const maxV = 3.2;
+        if (sp > maxV) { vx *= maxV / sp; vy *= maxV / sp; }
+        if (sp > 0.08) inertia = { vx, vy, t: performance.now() };
+      }
+    }
+    if (pointers.size === 1) panSamples = [];
+    // A pinch or multi-touch gesture never resolves as a tap; small finger jitter within TAP_SLOP stays a tap
+    if (wasSingleTap && !moved) handleTap(e.clientX, e.clientY);
   }
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
 
+  canvas.addEventListener('pointerleave', () => { panSamples = []; });
+
   canvas.addEventListener('wheel', (e) => {
+    stopInertia();
     e.preventDefault();
     const factor = Math.pow(1.0016, -e.deltaY);
     zoomAt(e.clientX, e.clientY, factor);
@@ -2107,6 +2532,19 @@ async function main() {
     if (pathTick >= 60) {
       pathTick = 0;
       drawMovePaths();
+    }
+    if (inertia) {
+      const nowI = performance.now();
+      const dtI = Math.min(48, nowI - inertia.t);
+      inertia.t = nowI;
+      cam.x -= inertia.vx * dtI / cam.scale;
+      cam.y -= inertia.vy * dtI / cam.scale;
+      const decay = Math.pow(0.94, dtI / 16.67);
+      inertia.vx *= decay; inertia.vy *= decay;
+      const bx = cam.x, by = cam.y;
+      applyCam(); // clampCam inside keeps the glide within bounds
+      if (Math.abs(cam.x - bx) > 0.01 || Math.abs(cam.y - by) > 0.01) inertia = null;
+      if (inertia && Math.hypot(inertia.vx, inertia.vy) < 0.02) inertia = null;
     }
     drawMissileArcs();
     gWarFronts.alpha = 0.55 + 0.35 * ((Math.sin(pulseT * 1.1) + 1) * 0.5);

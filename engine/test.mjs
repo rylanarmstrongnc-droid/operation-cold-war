@@ -1132,3 +1132,175 @@ test('P4: paused Day 1 00:00 startup clock, createCoalition, setRightOfWay & pla
   assert.equal(anonArt.authorId, null);
   assert.equal(anonArt.anonymous, true);
 });
+
+test('P5: Day-1 market opening war pressure, non-flat sparkline history & israel_me nudge', () => {
+  const engine = makeEngine();
+  const mk0 = engine.getMarket();
+  assert.ok(mk0.prices.fuel > mk0.basePrices.fuel * 1.05, 'Day-1 Fuel should reflect active US-Iran war pressure');
+  assert.ok(mk0.prices.supplies > mk0.basePrices.supplies, 'Day-1 Supplies should reflect active wars');
+  assert.ok(mk0.prices.electronics > mk0.basePrices.electronics, 'Day-1 Electronics should reflect active wars');
+  for (const r of mk0.resources) {
+    const h = mk0.history[r];
+    assert.ok(h.length >= 6, `${r} opening sparkline should have >= 6 points`);
+    assert.ok(Math.max(...h) > Math.min(...h), `${r} opening sparkline should be non-flat`);
+    assert.equal(h[h.length - 1], mk0.prices[r], `${r} history should end on opening price`);
+  }
+
+  const fuelBeforeEsc = mk0.prices.fuel;
+  engine.triggerEscalation('israel_me');
+  const mk1 = engine.getMarket();
+  assert.ok(mk1.prices.fuel > fuelBeforeEsc, 'israel_me escalation should immediately lift Fuel');
+  assert.equal(mk1.history.fuel.length, mk0.history.fuel.length + 1);
+
+  // Repeat trigger must not double-stack market nudge
+  engine.triggerEscalation('israel_me');
+  assert.equal(engine.getMarket().prices.fuel, mk1.prices.fuel);
+});
+
+test('P5: World data quality audit (cities.json & provinces.json)', () => {
+  const cities = mapData.cities.cities;
+  const provs = mapData.provinces.provinces;
+  const provById = new Map(provs.map((p) => [p.id, p]));
+
+  // Known typo fixes & 2026 naming accuracy
+  assert.equal(cities.some((c) => c.n === 'Shenyeng'), false, 'Shenyeng typo must not exist');
+  assert.equal(cities.some((c) => c.n === 'Shenyang' && c.p === 'p548'), true, 'Shenyang must exist at p548');
+  assert.equal(cities.some((c) => c.n === "Xi'an" && c.p === 'p545'), true, "Xi'an must exist at p545");
+  assert.equal(provById.get('p548')?.n, 'Shenyang Province');
+  assert.equal(provById.get('p367')?.n, 'Astana Province');
+  assert.equal(provById.get('p399')?.n, 'Banjarmasin Province');
+  assert.equal(provById.get('p346')?.n, 'Benghazi Province');
+  assert.equal(provById.get('p282')?.n, 'Agadez Province');
+
+  // Major capital / lowland / high-Andes terrain sanity
+  assert.equal(provById.get('p11')?.t, 'plains', 'Ho Chi Minh City (Mekong Delta) should be plains');
+  assert.equal(provById.get('p12')?.t, 'plains', 'Hanoi (Red River Delta) should be plains');
+  assert.equal(provById.get('p229')?.t, 'plains', 'Bucharest (Wallachian Plain) should be plains');
+  assert.equal(provById.get('p661')?.t, 'mountains', 'La Paz (Andes) should be mountains');
+  assert.equal(provById.get('p487')?.t, 'mountains', 'Quito (Andes) should be mountains');
+  assert.equal(provById.get('p106')?.t, 'mountains', 'Dushanbe (Pamirs) should be mountains');
+
+  // Structural integrity across all cities & provinces
+  const seenCity = new Set();
+  for (const c of cities) {
+    assert.ok(c.n && c.n === c.n.trim() && !/  +/.test(c.n), `Clean city name: ${c.n}`);
+    assert.ok(!/^(City|Province|TODO|null|undefined)/i.test(c.n), `No placeholder city: ${c.n}`);
+    assert.ok(provById.has(c.p), `Valid province link ${c.p} for ${c.n}`);
+    const key = `${c.cn}::${c.n.toLowerCase()}`;
+    assert.equal(seenCity.has(key), false, `Duplicate city in same country: ${key}`);
+    seenCity.add(key);
+  }
+
+  const seenProv = new Set();
+  for (const p of provs) {
+    assert.ok(p.n && p.n === p.n.trim() && !/  +/.test(p.n), `Clean province name: ${p.n}`);
+    assert.ok(!/^(City|Province|TODO|null|undefined)/i.test(p.n), `No placeholder province: ${p.n}`);
+    assert.equal((p.nc || []).includes('Shenyeng'), false, `No Shenyeng in nc for ${p.id}`);
+    const key = `${p.c}::${p.n.toLowerCase()}`;
+    assert.equal(seenProv.has(key), false, `Duplicate province in same country: ${key}`);
+    seenProv.add(key);
+  }
+});
+
+test('P5: Combat stealth ownership/clamp, coalition resourceDebt payoff & stale peace expiry', () => {
+  const engine = makeEngine();
+  const s = engine.state;
+
+  // 1. Neutral L2 airbase must not detect stealth strike against an unaligned defender
+  const neutralCity = Object.values(s.cities).find((c) => c.nationId === 'BRA');
+  neutralCity.buildings.airbase = 2;
+  const irnUnit = Object.values(s.units).find((u) => u.ownerId === 'IRN');
+  const usaStealth = Object.values(s.units).find((u) => u.ownerId === 'USA' && u.stealth);
+  if (irnUnit && usaStealth) {
+    irnUnit.locationId = neutralCity.provinceId;
+    usaStealth.locationId = neutralCity.provinceId;
+    usaStealth.hp = usaStealth.maxHp;
+    usaStealth.surpriseUsed = false;
+    const rep = resolveCombat(s, usaStealth, irnUnit, engine.graph.landAdj, engine.clock, []);
+    assert.equal(rep.surpriseDetected, false, 'Neutral L2 airbase should not provide radar detection to defender');
+    assert.ok(usaStealth.hp <= usaStealth.maxHp, 'Stealth surprise return-fire refund must never exceed maxHp');
+  }
+
+  // 2. Coalition admission clears per-resource resourceDebt even when cash debt is 0
+  const applicantId = 'MEX';
+  const col = s.coalitions.nato;
+  s.economies[applicantId].debt = 0;
+  s.economies[applicantId].resourceDebt.fuel = 120;
+  col.reserve.fuel = 500;
+  engine.applyToCoalition(applicantId, 'nato');
+  engine.approveCoalitionApplication('nato', applicantId, col.leaderId);
+  for (const m of col.members) {
+    if (m !== col.leaderId) engine.castCoalitionVote('nato', applicantId, m, true);
+  }
+  assert.equal(s.nations[applicantId].coalitionId, 'nato');
+  assert.equal(s.economies[applicantId].resourceDebt.fuel, 0, 'resourceDebt should clear on coalition entry');
+  assert.equal(col.reserve.fuel, 380, 'coalition fuel reserve should cover applicant resourceDebt');
+
+  // 3. Stale peace offers (>7 days old) expire cleanly during AI tick
+  s.peaceOffers = s.peaceOffers || {};
+  s.peaceOffers['USA_IRN'] = { fromId: 'USA', toId: 'IRN', day: 1 };
+  engine.clock.fastForwardDays(9);
+  engine.stepGameHours(4);
+  assert.equal(s.peaceOffers['USA_IRN'], undefined, 'Stale peace offer older than 7 days should expire');
+});
+
+test('P5: 14-day full-world AI stress test (RUS-UKR, USA-IRN, israel_me) + Day 14 save/load', () => {
+  const engine = makeEngine();
+  engine.triggerEscalation('israel_me');
+  engine.resume();
+
+  const resKeys = ['money', 'fuel', 'manpower', 'supplies', 'components', 'electronics', 'rareMaterials'];
+  const uglyNewsRe = /\b(rareMaterials|buildingQueue|motorized_infantry|main_battle_tank|stealth_fighter|air_base|recruitment_office|arms_industry|military_highway|naval_base|israel_me|nk_sk|china_taiwan|us_cuba|russia_europe|undefined|NaN|\[object Object\])\b|  +|_[a-z]/;
+
+  for (let day = 1; day <= 14; day++) {
+    engine.stepGameHours(24);
+    const s = engine.state;
+    for (const [nid, n] of Object.entries(s.nations)) {
+      assert.ok(Number.isFinite(n.morale) && Number.isFinite(n.gdpBillions) && Number.isFinite(n.powerIndex));
+      const econ = s.economies[nid];
+      for (const r of resKeys) {
+        assert.ok(Number.isFinite(econ.resources[r]), `${nid} ${r} finite`);
+      }
+      for (const q of (econ.buildingQueue || [])) assert.ok(q.hoursRemaining > 0);
+      for (const q of (econ.cityAnnexations || [])) assert.ok(q.hoursRemaining > 0);
+      for (const a of (s.research[nid]?.active || [])) assert.ok(a.hoursRemaining > 0);
+    }
+    for (const [cid, arr] of Object.entries(s.productionQueues || {})) {
+      const city = s.cities[cid];
+      for (const q of (arr || [])) {
+        assert.ok(q.hoursRemaining > 0);
+        assert.ok(!(city?.isOccupied && !city?.isAnnexed), 'Occupied unannexed city must not produce units');
+      }
+    }
+    for (const u of Object.values(s.units)) {
+      assert.ok(Number.isFinite(u.hp) && u.hp > 0, 'No ghost or zero-HP units');
+      assert.ok(Number.isFinite(u.x) && Number.isFinite(u.y), 'Valid unit coordinates');
+    }
+    const warPairs = new Set();
+    for (const w of s.activeWars.filter((x) => x.active)) {
+      assert.notEqual(w.aggressor, w.defender, 'No self-wars');
+      const k = [w.aggressor, w.defender].sort().join(':');
+      assert.equal(warPairs.has(k), false, `No duplicate active war ${k}`);
+      warPairs.add(k);
+      const na = s.nations[w.aggressor], nb = s.nations[w.defender];
+      if (na?.coalitionId) assert.notEqual(na.coalitionId, nb?.coalitionId, 'No coalition mates at war');
+    }
+    for (const col of Object.values(s.coalitions || {})) {
+      for (const v of Object.values(col.reserve || {})) {
+        assert.ok(Number.isFinite(v) && v >= -0.01, 'Non-negative finite coalition reserves');
+      }
+    }
+  }
+
+  for (const a of engine.state.newspaper) {
+    assert.ok(a.headline && !uglyNewsRe.test(`${a.headline} ${a.body || ''}`), `Clean news phrasing: ${a.headline}`);
+  }
+
+  const saved = engine.serialize();
+  const restored = makeEngine();
+  restored.deserialize(saved);
+  assert.equal(Object.keys(restored.state.cities).length, Object.keys(engine.state.cities).length);
+  assert.equal(Object.keys(restored.state.units).length, Object.keys(engine.state.units).length);
+  assert.equal(restored.state.newspaper.length, engine.state.newspaper.length);
+  assert.equal(restored.state.activeWars.length, engine.state.activeWars.length);
+});
