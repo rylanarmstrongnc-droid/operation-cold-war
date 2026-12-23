@@ -212,7 +212,7 @@ function tileTexture(canvas) {
   return t;
 }
 
-const hex = (c) => parseInt((c || '#556677').replace('#', ''), 16);
+const hex = (c) => typeof c === 'number' ? c : parseInt(String(c || '#556677').replace('#', ''), 16);
 function shade(h, f) {
   const n = hex(h);
   let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
